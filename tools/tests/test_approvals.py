@@ -120,18 +120,20 @@ def test_empty_quote_refused(wd, owner_cfg, quote):
     assert record_files(wd) == []
 
 
-def test_unknown_approver_refused(wd, owner_cfg):
-    with pytest.raises(ApprovalError) as caught:
-        record_approval(wd, owner_cfg, "spec", "1", "ship it", "Mallory", "abc")
-    message = str(caught.value)
-    assert "Mallory" in message and "Cord" in message and "Dana Fox" in message  # names the allowed approvers
-    assert record_files(wd) == []
+def test_unlisted_approver_is_recorded_with_a_warning(wd, owner_cfg):
+    rec = record_approval(wd, owner_cfg, "spec", "1", "ship it", "Mallory", "abc")
+    assert rec.path.is_file() and rec.approver == "Mallory"
+    assert len(rec.warnings) == 1 and "Mallory" in rec.warnings[0]
+    assert "Cord" in rec.warnings[0] and "Dana Fox" in rec.warnings[0]  # names the listed approvers
+
+
+def test_listed_approver_has_no_warning(wd, owner_cfg):
+    assert record_approval(wd, owner_cfg, "spec", "1", "ship it", "Cord", "abc").warnings == []
 
 
 def test_approver_matching_is_case_sensitive(wd, owner_cfg):
-    with pytest.raises(ApprovalError):
-        record_approval(wd, owner_cfg, "spec", "1", "ship it", "cord", "abc")
-    assert record_files(wd) == []
+    rec = record_approval(wd, owner_cfg, "spec", "1", "ship it", "cord", "abc")
+    assert rec.warnings and "cord" in rec.warnings[0]
 
 
 def test_approver_is_trimmed_before_matching_and_written_trimmed(wd, owner_cfg):
@@ -140,11 +142,17 @@ def test_approver_is_trimmed_before_matching_and_written_trimmed(wd, owner_cfg):
     assert "Approved by: Dana Fox\n" in a.path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("approver", ["", "   ", "Cord Fox", "Dana"])
-def test_approver_must_match_a_listed_name_exactly(wd, owner_cfg, approver):
+@pytest.mark.parametrize("approver", ["", "   "])
+def test_an_approver_is_still_required(wd, owner_cfg, approver):
     with pytest.raises(ApprovalError):
         record_approval(wd, owner_cfg, "spec", "1", "ship it", approver, "abc")
     assert record_files(wd) == []
+
+
+@pytest.mark.parametrize("approver", ["Cord Fox", "Dana"])
+def test_approver_not_matching_a_listed_name_exactly_warns(wd, owner_cfg, approver):
+    rec = record_approval(wd, owner_cfg, "spec", "1", "ship it", approver, "abc")
+    assert rec.approver == approver and len(rec.warnings) == 1
 
 
 def test_existing_record_not_overwritten(wd, owner_cfg):
@@ -398,7 +406,7 @@ def test_cli_approve_writes_the_record_and_prints_its_path(project, capsys):
     code, out, err = run_cli(capsys, "approve", "FIX-3", "spec", *approve_args(**{"--rev": "2"}))
     assert code == 0 and err == ""
     path = Path(json.loads(out)["path"])
-    assert set(json.loads(out)) == {"path"}
+    assert set(json.loads(out)) == {"path", "warnings"}
     assert path == project.resolve() / "sw-factory" / "work" / "FIX-3-crash" / "approvals" / "spec-rev2.md"
     text = path.read_text(encoding="utf-8")
     assert "Approved by: Cord\n" in text and "Commit: abc123\n" in text and "> Approved, go ahead.\n" in text
@@ -443,11 +451,17 @@ def test_cli_approve_writes_only_the_record(project, capsys):
     assert [p for p in after if p not in before] == ["sw-factory/work/FIX-3-crash/approvals/spec-rev1.md"]
 
 
-def test_cli_approve_refuses_an_unlisted_approver(project, capsys):
+def test_cli_approve_records_an_unlisted_approver_and_warns(project, capsys):
     code, out, err = run_cli(capsys, "approve", "FIX-3", "spec", *approve_args(**{"--approver": "Mallory"}))
-    assert code == 1 and out == ""
-    assert "Mallory" in err and "Cord" in err and "Dana Fox" in err
-    assert not (project / "sw-factory/work/FIX-3-crash/approvals/spec-rev1.md").exists()
+    assert code == 0
+    assert "warning:" in err and "Mallory" in err and "Cord" in err
+    assert json.loads(out)["warnings"] == [err.strip().removeprefix("warning: ")]
+    assert (project / "sw-factory/work/FIX-3-crash/approvals/spec-rev1.md").is_file()
+
+
+def test_cli_approve_json_has_an_empty_warnings_list(project, capsys):
+    code, out, err = run_cli(capsys, "approve", "FIX-3", "spec", *approve_args())
+    assert code == 0 and err == "" and json.loads(out)["warnings"] == []
 
 
 def test_cli_approve_refuses_an_empty_quote(project, capsys):
@@ -609,9 +623,9 @@ def test_cli_quote_file_without_words_is_refused(project, tmp_path, capsys, cont
     assert record_for(project) is None
 
 
-def test_cli_quote_file_still_needs_an_approver_from_the_list(project, tmp_path, capsys):
+def test_cli_quote_file_with_an_unlisted_approver_warns_and_records(project, tmp_path, capsys):
     words = tmp_path / "words.txt"
     words.write_text("Approved.\n", encoding="utf-8", newline="\n")
     code, _, err = run_cli(capsys, "approve", "FIX-3", "spec", *quote_file_args(words, **{"--approver": "Mallory"}))
-    assert code == 1 and "Mallory" in err
-    assert record_for(project) is None
+    assert code == 0 and "warning:" in err and "Mallory" in err
+    assert record_for(project) is not None

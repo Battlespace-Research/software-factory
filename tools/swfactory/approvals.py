@@ -15,8 +15,8 @@ session, and the commit approved, in ``<work folder>/approvals/<artifact>-rev<re
 
     > the owner's words, one ">" line for each line they wrote
 
-No record is written without a non-empty quote and an approver named in ``sw-factory.yaml``, and a record is
-never overwritten: a changed artifact is approved again as a new revision.
+No record is written without a non-empty quote and an approver; an approver not named in ``sw-factory.yaml`` is
+recorded with a warning. A record is never overwritten: a changed artifact is approved again as a new revision.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import contextlib
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -59,6 +59,7 @@ class Approval:
     commit: str
     quote: str
     path: Path
+    warnings: list[str] = field(default_factory=list)
 
 
 def _now() -> str:
@@ -102,15 +103,14 @@ def _quote_lines(quote: str) -> list[str]:
     return lines
 
 
-def _check_approver(cfg: ProjectConfig, approver: str) -> str:
-    """The trimmed approver, who must be one of ``cfg.approvers`` (exact, case-sensitive)."""
+def _check_approver(cfg: ProjectConfig, approver: str) -> tuple[str, list[str]]:
+    """The trimmed approver and a warning for each way the name departs from ``cfg.approvers`` (exact,
+    case-sensitive): a name that is not listed is still recorded."""
     name = _clean_line("approver", approver, required=True)
     allowed = [entry.strip() for entry in cfg.approvers]
-    if name not in allowed:
-        raise ApprovalError(
-            f"{name!r} is not one of the approvers listed in {PROJECT_CONFIG}; allowed: {', '.join(allowed)}"
-        )
-    return name
+    if name in allowed:
+        return name, []
+    return name, [f"{name!r} is not one of the approvers listed in {PROJECT_CONFIG}; allowed: {', '.join(allowed)}"]
 
 
 def _exists_error(target: Path) -> ApprovalError:
@@ -151,18 +151,19 @@ def record_approval(
 ) -> Approval:
     """Record the owner's approval of ``artifact`` revision ``rev`` as ``approvals/<artifact>-rev<rev>.md``.
 
-    ``quote`` is the owner's message, kept line for line; ``approver`` must be one of ``cfg.approvers`` (trimmed,
-    then exact and case-sensitive); ``commit`` is the commit that holds the approved revision. The record is UTF-8
-    with LF newlines and is written atomically. The caller commits it.
+    ``quote`` is the owner's message, kept line for line; ``approver`` should be one of ``cfg.approvers`` (trimmed,
+    then exact and case-sensitive); any other name is recorded and warned about in ``Approval.warnings``.
+    ``commit`` is the commit that holds the approved revision. The record is UTF-8 with LF newlines and is
+    written atomically. The caller commits it.
 
     Raises ``ApprovalError`` for a bad ``artifact`` (``a-z``, ``0-9`` and ``-``) or ``rev`` (digits and dots), an
-    empty quote, an approver who is not listed, a missing commit, a value that is not a single line, a folder that
+    empty quote, a missing approver or commit, a value that is not a single line, a folder that
     is not a work folder, or a record that already exists (nothing is overwritten).
     """
     _check_artifact(artifact)
     _check_rev(rev)
     lines = _quote_lines(quote)
-    approver = _check_approver(cfg, approver)
+    approver, warnings = _check_approver(cfg, approver)
     commit = _clean_line("commit", commit, required=True)
     host = _clean_line("host", host, required=False)
     session = _clean_line("session", session, required=False)
@@ -185,7 +186,7 @@ def record_approval(
         raise _exists_error(target)
     target.parent.mkdir(exist_ok=True)
     _write_new(target, data)
-    return Approval(artifact, rev, approver, when, host, session, commit, "\n".join(lines), target)
+    return Approval(artifact, rev, approver, when, host, session, commit, "\n".join(lines), target, warnings)
 
 
 def _parse(path: Path, artifact: str, rev: str) -> Approval:

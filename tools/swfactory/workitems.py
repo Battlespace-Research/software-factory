@@ -6,11 +6,14 @@ first line of its ``progress.md`` is the resume point for any session that picks
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import shutil
 import string
+import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,6 +41,10 @@ __all__ = [
 BRANCH_PREFIX = f"{PROJECT_FOLDER}/"  # work-item branches are <BRANCH_PREFIX><ID>-<slug>
 _WORK_ROOT = (PROJECT_FOLDER, "work")  # the folder of work folders, below the project root
 WORK_ROOT_GIT = "/".join(_WORK_ROOT) + "/"  # the same as a git path, which always uses "/"
+
+LOCK_TIMEOUT_S = 30  # how long a beside-layout ``create_work_item`` waits for another session's lock
+_LOCK_POLL_S = 0.2
+_LOCK_NAME = "sw-factory-work.lock"
 
 # A work id is ``<PREFIX>-<number>`` with an optional letter for a collision (``FEA-12b``); a work folder or
 # branch name continues with ``-<slug>``. The ``-`` after the number or letter keeps the two apart.
@@ -167,6 +174,7 @@ class WorkItem:
     title: str
     branch: str | None
     path: Path
+    warnings: list[str] = field(default_factory=list)
 
 
 def _today() -> str:
@@ -214,16 +222,48 @@ def _abandon(repo: Path, folder: Path, branch: str | None, return_to: str, detac
             pass
 
 
+@contextlib.contextmanager
+def _records_lock(repo: Path):
+    """Hold the records home's work lock: a file in its git directory, created exclusively so only one session
+    at a time allocates an id and commits. Waits up to ``LOCK_TIMEOUT_S`` for a holder, then raises ``GitError``.
+    The lock is removed on exit, and only if this session took it."""
+    lock = repo / run_git(repo, "rev-parse", "--git-path", _LOCK_NAME)
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise GitError(
+                    f"another session is opening a work item: {lock} is still there after {LOCK_TIMEOUT_S} s; "
+                    "delete it if no other session is running"
+                ) from None
+            time.sleep(_LOCK_POLL_S)
+    try:
+        os.write(fd, f"pid {os.getpid()}\n".encode("ascii"))
+    finally:
+        os.close(fd)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(lock)
+
+
 def create_work_item(repo: Path, cfg: ProjectConfig, track: str, slug: str, title: str) -> WorkItem:
     """Open a work item: allocate its id, give it a branch, copy its track's templates and commit them.
 
     With per-item branching the branch ``sw-factory/<ID>-<slug>`` is cut from the base branch and checked out.
-    With single branching the repo must already be on the project's work branch, which gets the commit.
+    With single branching the commit goes on the current branch; if that is not the project's work branch (or
+    none is set) the item is still opened there and the result carries a warning. In the ``beside`` layout the
+    commit goes on the records repo's current branch and no branch is cut; the records home is shared by
+    several sessions, so a lock is held from id allocation to commit and the commit takes only the item's folder.
     The commit is ``<ID>: open work item`` with a ``Factory-Work: <ID>`` trailer, and holds only the new folder.
 
     Raises ``ValueError`` for a bad track, slug (``a-z``, ``0-9`` and ``-``, 1 to 40 characters) or title,
-    ``FileExistsError`` if the folder is already there, and ``GitError`` for a git problem. A failure after
-    the repository was touched is rolled back.
+    ``FileExistsError`` if the folder is already there, and ``GitError`` for a git problem (including a detached
+    HEAD with single branching or the beside layout). A failure after the repository was touched is rolled back.
     """
     _prefix_for(track)  # validates the track
     if not _SLUG.fullmatch(slug):
@@ -236,14 +276,30 @@ def create_work_item(repo: Path, cfg: ProjectConfig, track: str, slug: str, titl
     if not templates.is_dir():
         raise FileNotFoundError(f"no templates for the {track} track: {templates} is missing")
 
-    per_item = cfg.branching == "per-item"
+    beside = cfg.layout == "beside"
+    if beside:
+        with _records_lock(repo):
+            return _open_work_item(repo, cfg, track, slug, title, templates)
+    return _open_work_item(repo, cfg, track, slug, title, templates)
+
+
+def _open_work_item(repo: Path, cfg: ProjectConfig, track: str, slug: str, title: str, templates: Path) -> WorkItem:
+    beside = cfg.layout == "beside"
+    per_item = cfg.branching == "per-item" and not beside
+    warnings: list[str] = []
     start = current_branch(repo)
-    if not per_item and start != cfg.work_branch:
-        where = "detached HEAD" if start is None else f"branch '{start}'"
-        raise GitError(
-            f"cannot open a work item on {where}: branching is 'single', so switch to the work branch "
-            f"'{cfg.work_branch}' first"
-        )
+    if not per_item:
+        if start is None:
+            raise GitError(
+                "cannot open a work item on a detached HEAD: switch to a branch first"
+                + ("" if beside or cfg.work_branch is None else f" (the work branch is '{cfg.work_branch}')")
+            )
+        if not beside and start != cfg.work_branch:
+            expected = (
+                "the work branch is not set" if cfg.work_branch is None
+                else f"the work branch is '{cfg.work_branch}'"
+            )
+            warnings.append(f"branching is 'single' and {expected}, but the repo is on branch '{start}'; the work item was opened there")
 
     id_ = next_id(repo, track, cfg.base_branch)
     name = f"{id_}-{slug}"
@@ -263,7 +319,7 @@ def create_work_item(repo: Path, cfg: ProjectConfig, track: str, slug: str, titl
     except BaseException:
         _abandon(repo, folder, branch, return_to, detached=start is None)
         raise
-    return WorkItem(id=id_, track=track, slug=slug, title=title, branch=branch, path=folder)
+    return WorkItem(id=id_, track=track, slug=slug, title=title, branch=branch, path=folder, warnings=warnings)
 
 
 def _read_title(folder: Path, id_: str, slug: str) -> str:

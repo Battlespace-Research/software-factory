@@ -278,6 +278,12 @@ def project_from_option(project: Path | None) -> ProjectPaths:
     return find_project(project.parent if project.is_file() else project)
 
 
+def _print_warnings(warnings: list[str]) -> None:
+    """Each warning as ``warning: <text>`` on stderr (a departure from the factory's defaults, not a failure)."""
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+
+
 def _work_project_root(project: Path | None) -> Path:
     return project_from_option(project).records
 
@@ -285,14 +291,17 @@ def _work_project_root(project: Path | None) -> Path:
 def _cmd_work_new(args: argparse.Namespace) -> int:
     try:
         root = _work_project_root(args.project)
-        item = create_work_item(root, load_project_config(root / PROJECT_CONFIG), args.track, args.slug, args.title)
+        cfg = load_project_config(root / PROJECT_CONFIG)
+        item = create_work_item(root, cfg, args.track, args.slug, args.title)
     except ConfigError as err:
         return _print_problems(err.problems)
     except (ValueError, OSError, GitError) as err:
         return _print_problems([str(err)])
     folder = item.path.relative_to(root).as_posix()
+    warnings = [*cfg.warnings, *item.warnings]
+    _print_warnings(warnings)
     print(json.dumps({"id": item.id, "track": item.track, "slug": item.slug, "title": item.title,
-                      "branch": item.branch, "folder": folder}, indent=2))
+                      "branch": item.branch, "folder": folder, "warnings": warnings}, indent=2))
     return 0
 
 
@@ -345,7 +354,9 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         return _print_problems(err.problems)
     except (ValueError, OSError) as err:
         return _print_problems([str(err)])
-    print(json.dumps({"path": str(record.path)}, indent=2))
+    warnings = [*cfg.warnings, *record.warnings]
+    _print_warnings(warnings)
+    print(json.dumps({"path": str(record.path), "warnings": warnings}, indent=2))
     return 0
 
 
@@ -384,6 +395,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         return _print_problems(err.problems)
     except (ValueError, OSError, GitError) as err:
         return _print_problems([str(err)])
+    _print_warnings(cfg.warnings)
     _print_text(f"{path}\n")
     _print_text(f"GATE: {'PASS' if report.ok else 'FAIL'}\n")
     return 0 if report.ok else 1

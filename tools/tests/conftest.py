@@ -205,3 +205,15 @@ def cfg() -> ProjectConfig:
 def cfg_single(cfg: ProjectConfig) -> ProjectConfig:
     """The same project with ``branching: single`` on the branch ``factory-work``."""
     return dataclasses.replace(cfg, branching="single", work_branch="factory-work")
+
+
+@pytest.fixture
+def cfg_beside(cfg: ProjectConfig) -> ProjectConfig:
+    """The same project with its records in their own repo next to the product (``layout: beside``)."""
+    return dataclasses.replace(cfg, layout="beside")
+
+
+@pytest.fixture
+def records_repo(tmp_path: Path, isolated_git_config: None) -> Path:
+    """A records home: a git repo on ``main`` with one commit and no remote."""
+    return make_git_repo(tmp_path, "main", with_origin=False)

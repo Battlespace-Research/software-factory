@@ -9,12 +9,13 @@ import dataclasses
 import json
 import re
 import stat
+import time
 from pathlib import Path
 
 import pytest
 
-from swfactory import cli
-from swfactory.gitutil import GitError, run_git
+from swfactory import cli, workitems
+from swfactory.gitutil import GitError, current_branch, run_git
 from swfactory.trailers import format_trailers
 from swfactory.tracks import TRACK_PREFIX
 from swfactory.workitems import (
@@ -350,10 +351,21 @@ def test_bad_titles_are_rejected(git_repo, cfg, title):
     assert branch_names(git_repo) == ["main"]
 
 
-def test_single_branching_requires_work_branch(git_repo, cfg_single):
-    with pytest.raises(GitError, match="factory-work"):
-        create_work_item(git_repo, cfg_single, "fix", "a", "A fix")
-    assert not (git_repo / "sw-factory").exists()
+def test_single_branch_guard_warns(git_repo, cfg_single):
+    item = create_work_item(git_repo, cfg_single, "fix", "a", "A fix")  # on main, not on factory-work
+    assert run_git(git_repo, "branch", "--show-current") == "main"
+    assert (item.path / "ticket.md").is_file() and item.branch is None
+    assert len(item.warnings) == 1 and "factory-work" in item.warnings[0] and "main" in item.warnings[0]
+
+
+def test_single_branch_guard_says_when_no_work_branch_is_set(git_repo, cfg_single):
+    item = create_work_item(git_repo, dataclasses.replace(cfg_single, work_branch=None), "fix", "a", "A fix")
+    assert len(item.warnings) == 1 and "not set" in item.warnings[0] and "None" not in item.warnings[0]
+
+
+def test_single_branch_on_the_work_branch_has_no_warning(git_repo, cfg_single):
+    run_git(git_repo, "switch", "-q", "-c", "factory-work")
+    assert create_work_item(git_repo, cfg_single, "fix", "a", "A fix").warnings == []
 
 
 def test_single_branching_works_on_the_work_branch(git_repo, cfg_single):
@@ -639,6 +651,7 @@ def test_cli_work_new(git_repo, capsys):
     assert json.loads(out) == {
         "id": "FIX-1", "track": "fix", "slug": "licence-crash", "title": "Crash when licence missing",
         "branch": "sw-factory/FIX-1-licence-crash", "folder": "sw-factory/work/FIX-1-licence-crash",
+        "warnings": [],
     }
     assert (git_repo / "sw-factory/work/FIX-1-licence-crash/ticket.md").is_file()
     assert run_git(git_repo, "branch", "--show-current") == "sw-factory/FIX-1-licence-crash"
@@ -750,3 +763,88 @@ def test_cli_work_set_status_needs_every_option():
     with pytest.raises(SystemExit) as caught:
         cli.main(["work", "set-status", "FIX-1", "--stage", "build"])
     assert caught.value.code == 2
+
+
+# --------------------------------------------------------------------------- beside layout
+
+def test_beside_work_item_commits_on_the_records_branch(records_repo, cfg_beside):
+    item = create_work_item(records_repo, cfg_beside, "fix", "radio-label", "Radio label")
+    assert item.branch is None and current_branch(records_repo) == "main"
+    assert run_git(records_repo, "log", "-1", "--format=%s") == f"{item.id}: open work item"
+    assert "Factory-Work: FIX-1" in run_git(records_repo, "log", "-1", "--format=%B")
+    assert (item.path / "ticket.md").is_file() and local_branches(records_repo) == ["main"]
+    assert item.warnings == []
+
+
+def test_beside_ids_count_items_already_in_the_records(records_repo, cfg_beside):
+    first = create_work_item(records_repo, cfg_beside, "fix", "a", "First")
+    second = create_work_item(records_repo, cfg_beside, "fix", "b", "Second")
+    assert (first.id, second.id) == ("FIX-1", "FIX-2")
+
+
+def lock_path(repo: Path) -> Path:
+    return repo / run_git(repo, "rev-parse", "--git-path", "sw-factory-work.lock")
+
+
+def test_beside_work_new_waits_for_the_lock(records_repo, cfg_beside, monkeypatch):
+    lock = lock_path(records_repo)
+    lock.write_text("held\n", encoding="utf-8")
+    monkeypatch.setattr(workitems, "LOCK_TIMEOUT_S", 0.3)
+    head = run_git(records_repo, "rev-parse", "HEAD")
+    with pytest.raises(GitError) as caught:
+        create_work_item(records_repo, cfg_beside, "fix", "a", "A fix")
+    assert "sw-factory-work.lock" in str(caught.value) and "delete" in str(caught.value)
+    assert not (records_repo / "sw-factory").exists() and run_git(records_repo, "rev-parse", "HEAD") == head
+    assert lock.is_file()  # a lock this session did not take is left alone
+
+
+def test_beside_work_new_proceeds_when_the_lock_is_released(records_repo, cfg_beside, monkeypatch):
+    lock = lock_path(records_repo)
+    lock.write_text("held\n", encoding="utf-8")
+    real_sleep = time.sleep
+
+    def release_then_sleep(seconds: float) -> None:
+        lock.unlink(missing_ok=True)
+        real_sleep(0)
+
+    monkeypatch.setattr(workitems.time, "sleep", release_then_sleep)
+    assert create_work_item(records_repo, cfg_beside, "fix", "a", "A fix").id == "FIX-1"
+    assert not lock.exists()
+
+
+def test_beside_lock_released_after_failure(records_repo, cfg_beside):
+    hook = block_commits(records_repo)
+    with pytest.raises(GitError, match="blocked by test hook"):
+        create_work_item(records_repo, cfg_beside, "fix", "a", "A fix")
+    assert not lock_path(records_repo).exists()
+    assert not (records_repo / "sw-factory").exists() and run_git(records_repo, "status", "--porcelain") == ""
+    hook.unlink()
+    assert create_work_item(records_repo, cfg_beside, "fix", "a", "A fix").id == "FIX-1"
+    assert not lock_path(records_repo).exists()
+
+
+def test_beside_commit_leaves_other_staged_files_alone(records_repo, cfg_beside):
+    (records_repo / "other.md").write_text("another session's file\n", encoding="utf-8", newline="\n")
+    run_git(records_repo, "add", "other.md")
+    item = create_work_item(records_repo, cfg_beside, "fix", "a", "A fix")
+    assert run_git(records_repo, "diff", "--cached", "--name-only") == "other.md"
+    assert "other.md" not in run_git(records_repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert any(line.startswith(f"sw-factory/work/{item.id}-a/") for line in
+               run_git(records_repo, "show", "--name-only", "--format=", "HEAD").splitlines())
+
+
+def test_beside_detached_head_is_refused(records_repo, cfg_beside):
+    run_git(records_repo, "switch", "-q", "--detach", "HEAD")
+    with pytest.raises(GitError, match="detached HEAD"):
+        create_work_item(records_repo, cfg_beside, "fix", "a", "A fix")
+    assert not (records_repo / "sw-factory").exists()
+
+
+def test_cli_work_new_prints_warnings_to_stderr_and_json(git_repo, capsys):
+    (git_repo / "sw-factory.yaml").write_text(
+        "project: demo\napprovers: [owner]\nbranching: single\nwork_branch: factory-work\n"
+        "verify:\n  quick: q\n  full: f\n", encoding="utf-8", newline="\n",
+    )
+    code, out, err = run_cli(capsys, "work", "new", "--project", str(git_repo), "--track", "fix", "--slug", "a", "--title", "T")
+    assert code == 0 and err.startswith("warning: ") and "factory-work" in err
+    assert json.loads(out)["warnings"] == [line.removeprefix("warning: ") for line in err.strip().splitlines()]
