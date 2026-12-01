@@ -975,6 +975,14 @@ def test_reviewed_commit_passes_when_later_commits_only_changed_rule_files(work,
     assert "2 belong to other work" in result.detail and "CLAUDE.md (rule file)" in result.detail
 
 
+def test_reviewed_commit_passes_when_a_saved_default_changed_tailoring_after_the_review(work, gate_cfg):
+    """Saving a project default (a TAILORING.md section) after the last review is not product code to review."""
+    commit_with(work.repo, "TAILORING.md", "## 2026-12-01: no tester on documents-only tasks\n", None)
+    result = check(gate(work, gate_cfg), "reviewed-commit")
+    assert result.ok, result.detail
+    assert "TAILORING.md (rule file)" in result.detail
+
+
 def test_reviewed_commit_passes_when_later_commits_were_another_items(work, gate_cfg):
     commit_with(work.repo, "src/other.py", "the other item's code\n", "FEA-2/T1")
     result = check(gate(work, gate_cfg), "reviewed-commit")
@@ -1318,3 +1326,76 @@ def test_gate_beside_fails_when_the_records_home_has_tracked_changes(beside_proj
 def test_gate_beside_untracked_records_files_are_fine(beside_project):
     (beside_project.item.path / "merge-gate.md").write_text("GATE: PASS\n", encoding="utf-8")
     assert check(gate_beside(beside_project), "records-clean").ok
+
+
+# --------------------------------------------------------------------------- a target off its branch, and base merges
+
+def merge_base_into(repo: Path, *options: str) -> None:
+    """Merge ``origin/main`` into the target's branch with a plain message, as the merge-gate skill does."""
+    run_git(repo, "merge", "-q", "--no-ff", *options, "-m", "Bring in the latest main", "origin/main")
+
+
+def test_gate_beside_a_detached_target_fails_reviewed_commit_with_the_fix(beside_project):
+    reviewed = reviewed_value(beside_project)
+    run_git(beside_project.radio, "switch", "-q", "--detach")
+    report = gate_beside(beside_project, reviewed=reviewed)
+    result = check(report, "reviewed-commit plugins/radio")
+    assert not result.ok
+    assert "on a detached HEAD, not on sw-factory/FEA-1-demo" in result.detail
+    assert "`sw-factory target check FEA-1 plugins/radio --fix`" in result.detail
+    assert "run the panel again" not in result.detail
+    assert check(report, "reviewed-commit .").ok
+
+
+def test_gate_beside_a_target_on_another_branch_fails_reviewed_commit_with_the_fix(beside_project):
+    reviewed = reviewed_value(beside_project)
+    run_git(beside_project.product, "switch", "-q", "-c", "sw-factory/FEA-2-other")
+    result = check(gate_beside(beside_project, reviewed=reviewed), "reviewed-commit .")
+    assert not result.ok and "on sw-factory/FEA-2-other, not on sw-factory/FEA-1-demo" in result.detail
+    assert "`sw-factory target check FEA-1 . --fix`" in result.detail
+
+
+def test_gate_beside_a_base_merged_after_the_review_passes(beside_project):
+    """Only the base's files changed since the review (F21, per target): no new review round is needed."""
+    reviewed = reviewed_value(beside_project)
+    advance_base(beside_project.radio, "other.txt")
+    merge_base_into(beside_project.radio)
+    report = gate_beside(beside_project, reviewed=reviewed)
+    assert report.ok, [(c.name, c.detail) for c in report.checks if not c.ok]
+    detail = check(report, "reviewed-commit plugins/radio").detail
+    assert "origin/main's" in detail and "none of them changed by this work" in detail
+    assert report.commit == f".@{head(beside_project.product)}, plugins/radio@{head(beside_project.radio)}"
+
+
+def test_gate_beside_a_pointer_bump_merged_into_the_root_passes(beside_project):
+    """The root's base moves with every submodule pointer the product's automation commits."""
+    reviewed = reviewed_value(beside_project)
+    root = beside_project.product
+    run_git(root, "switch", "-q", "main")
+    run_git(root, "update-index", "--add", "--cacheinfo", f"160000,{head(beside_project.radio)},libs/shared")
+    run_git(root, "commit", "-q", "-m", "Update libs/shared")
+    run_git(root, "push", "-q", "origin", "main")
+    run_git(root, "switch", "-q", "sw-factory/FEA-1-demo")
+    merge_base_into(root)
+    report = gate_beside(beside_project, reviewed=reviewed)
+    assert check(report, "reviewed-commit .").ok, check(report, "reviewed-commit .").detail
+    assert report.ok, [(c.name, c.detail) for c in report.checks if not c.ok]
+
+
+def test_gate_beside_an_item_change_after_a_base_merge_still_fails(beside_project):
+    reviewed = reviewed_value(beside_project)
+    advance_base(beside_project.radio, "other.txt")
+    merge_base_into(beside_project.radio)
+    commit_file(beside_project.radio, "feature.txt", "changed after the review\n", message="a late change")
+    result = check(gate_beside(beside_project, reviewed=reviewed), "reviewed-commit plugins/radio")
+    assert not result.ok and "feature.txt" in result.detail and "run the panel again on HEAD" in result.detail
+    assert "sw-factory/work" not in result.detail  # a target has no factory bookkeeping to set aside
+
+
+def test_gate_beside_a_base_merge_that_rewrote_an_item_file_fails(beside_project):
+    """A base change to a file the work changes means the merged result was never reviewed."""
+    reviewed = reviewed_value(beside_project)
+    advance_base(beside_project.radio, "feature.txt", "the base's own feature.txt\n")
+    merge_base_into(beside_project.radio, "-X", "theirs")
+    result = check(gate_beside(beside_project, reviewed=reviewed), "reviewed-commit plugins/radio")
+    assert not result.ok and "feature.txt" in result.detail

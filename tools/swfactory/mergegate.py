@@ -33,11 +33,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from swfactory.config import ProjectConfig
-from swfactory.gitutil import GitError, ref_exists, run_git
+from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import ProjectPaths
 from swfactory.panel import format_target_commits, parse_target_commits
 from swfactory.paths import commits_by_item, is_document, is_rule_file
-from swfactory.targets import read_targets, target_folder, target_settings, tracked_changes
+from swfactory.targets import TargetState, read_targets, target_folder, target_settings, tracked_changes
 from swfactory.workitems import WORK_ROOT_GIT, WorkItem, ids_in_use, with_letter_suffix
 
 __all__ = [
@@ -200,7 +200,12 @@ def _other_work(repo: Path, reviewed: str, item_id: str, outside: list[str]) -> 
 
 
 def _since_the_review(
-    repo: Path, head: str, reviewed: str, base: _BaseRef | None = None, item_id: str | None = None
+    repo: Path,
+    head: str,
+    reviewed: str,
+    base: _BaseRef | None = None,
+    item_id: str | None = None,
+    work_root: str | None = WORK_ROOT_GIT,
 ) -> tuple[str | None, str | None]:
     """How HEAD relates to the reviewed commit: ``(problem, None)`` or ``(None, what to say when it is fine)``.
 
@@ -211,6 +216,8 @@ def _since_the_review(
     took the base's (``_base_files``): a merge of the base after the review, which needs no new review round; or
     belong to other work (``_other_work``): other work items' files and the project's rule files, none of them this
     item's (F29).
+
+    ``work_root=None`` is for a target of the beside layout, which holds no factory bookkeeping: every path counts.
     """
     if head == reviewed:
         return None, f"HEAD {head[:12]} is the commit the panel passed"
@@ -221,7 +228,7 @@ def _since_the_review(
             None,
         )
     later = int(run_git(repo, "rev-list", "--count", f"{reviewed}..HEAD"))
-    outside = [path for path in _paths_changed_since(repo, reviewed) if not path.startswith(WORK_ROOT_GIT)]
+    outside = [path for path in _paths_changed_since(repo, reviewed) if not (work_root and path.startswith(work_root))]
     from_base = _base_files(repo, reviewed, base, outside) if outside and base is not None else set()
     other = _other_work(repo, reviewed, item_id, [p for p in outside if p not in from_base]) if item_id else {}
     if outside and all(path in from_base for path in outside):
@@ -244,8 +251,14 @@ def _since_the_review(
     if outside:
         return (
             f"HEAD is {head[:12]}, {later} commit(s) after the reviewed commit {reviewed[:12]}, and they changed "
-            f"files outside {WORK_ROOT_GIT}: {_name_paths(outside)}; run the panel again on HEAD",
+            f"{f'files outside {work_root}' if work_root else 'files'}: {_name_paths(outside)}; "
+            "run the panel again on HEAD",
             None,
+        )
+    if not work_root:
+        return None, (
+            f"HEAD is {later} commit(s) after the reviewed commit, with the same files "
+            f"(reviewed {reviewed[:12]}, HEAD {head[:12]})"
         )
     return None, (
         f"HEAD is {later} commit(s) after the reviewed commit; later changes are factory bookkeeping only "
@@ -521,14 +534,26 @@ def run_gate(
 
 # --------------------------------------------------------------------------- the gate with targets (beside layout)
 
-def _target_reviewed(repo: Path, path: str, wanted: str | None) -> tuple[bool, str]:
-    """HEAD of the target is the commit the panel passed for it, and no tracked file differs from HEAD (a
-    submodule pointer does not count). A target the reviewed value does not name fails."""
+def _target_reviewed(
+    repo: Path, state: TargetState, item_id: str, wanted: str | None, refs: list[_BaseRef]
+) -> tuple[bool, str]:
+    """The target is on the item's branch, its HEAD is the commit the panel passed for it (or later commits only
+    took its base's files: ``_since_the_review``, F21), and no tracked file differs from HEAD (a submodule pointer
+    does not count). A target the reviewed value does not name fails. A target off the branch (a detached HEAD, or
+    another branch) fails with the command that puts it back: its HEAD is not the item's work."""
+    path = state.path
     if wanted is None:
         return False, f"the reviewed commit names no commit for {path}; run the panel again"
     head = run_git(repo, "rev-parse", "--verify", "HEAD^{commit}")
     problems = []
-    if wanted.startswith("-"):
+    fine = f"HEAD {head[:12]} is the commit the panel passed"
+    here = current_branch(repo)
+    if here != state.branch:
+        problems.append(
+            f"{path} is on {here or 'a detached HEAD'}, not on {state.branch}; run "
+            f"`sw-factory target check {item_id} {path} --fix`, then the gate again"
+        )
+    elif wanted.startswith("-"):
         problems.append(f"{wanted!r} does not name the commit the panel passed")
     else:
         try:
@@ -536,14 +561,15 @@ def _target_reviewed(repo: Path, path: str, wanted: str | None) -> tuple[bool, s
         except GitError:
             problems.append(f"the reviewed commit {wanted} is not a commit in {path}")
         else:
-            if head != reviewed:
-                problems.append(f"HEAD is {head[:12]} but the panel passed {reviewed[:12]}; run the panel again on HEAD")
+            problem, fine = _since_the_review(repo, head, reviewed, refs[0] if refs else None, None, work_root=None)
+            if problem:
+                problems.append(problem)
     modified = tracked_changes(repo)
     if modified:
         problems.append(f"uncommitted changes in {len(modified)} tracked file(s): {_name_paths([m[3:] for m in modified])}")
     if problems:
         return False, "; ".join(problems)
-    return True, f"HEAD {head[:12]} is the commit the panel passed; no uncommitted changes in tracked files"
+    return True, f"{fine}; no uncommitted changes in tracked files"
 
 
 def _records_clean(records: Path) -> tuple[bool, str]:
@@ -654,8 +680,11 @@ def run_gate_beside(
         checks.append(_run_check(f"base-merged {state.path}", lambda: _base_merged(repo, state.base, refs)))
     for state in states:
         repo = target_folder(paths, state.path)
+        refs = _base_refs(repo, state.base)
         checks.append(_run_check(
-            f"reviewed-commit {state.path}", lambda: _target_reviewed(repo, state.path, wanted.get(state.path))))
+            f"reviewed-commit {state.path}",
+            lambda: _target_reviewed(repo, state, item.id, wanted.get(state.path), refs),
+        ))
     for state in states:
         repo = target_folder(paths, state.path)
         checks.append(_run_check(f"size-cap {state.path}", lambda: _target_size(repo, cfg, state.base)))

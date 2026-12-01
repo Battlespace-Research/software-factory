@@ -48,8 +48,9 @@ def test_a_folder_named_like_a_test_marks_tests_but_a_file_name_alone_must_match
 
 @pytest.mark.parametrize("path, expected", [
     ("CLAUDE.md", True), ("AGENTS.md", True), ("web/CLAUDE.md", True), ("REVIEW.md", True), ("sw-factory.yaml", True),
-    ("sw-factory/lessons.md", True), ("sw-factory/baseline/expected-failures.md", True),
+    ("sw-factory/lessons.md", True), ("sw-factory/baseline/expected-failures.md", True), ("TAILORING.md", True),
     ("docs/REVIEW.md", False), ("config/sw-factory.yaml", False), ("README.md", False), ("src/app.py", False),
+    ("docs/TAILORING.md", False),
 ])
 def test_rule_files(path, expected):
     assert is_rule_file(path) is expected

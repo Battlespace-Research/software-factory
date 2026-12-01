@@ -14,7 +14,7 @@ WORK_ROOT = "sw-factory/"
 # The factory's settings and the project's rules for its agents and reviewers (F29). Files under sw-factory/
 # (work items, lessons, the test baselines) are factory bookkeeping, not product code, wherever they are.
 RULE_FILE_NAMES = ("CLAUDE.md", "AGENTS.md")  # at any depth: a folder's own rules
-ROOT_RULE_FILES = ("REVIEW.md", "sw-factory.yaml")
+ROOT_RULE_FILES = ("REVIEW.md", "TAILORING.md", "sw-factory.yaml")
 
 _TEST_FOLDERS = {"test", "tests", "testing", "__tests__", "spec", "specs"}
 _TEST_FILE = re.compile(r"test_.+|.+_test\.[^.]+|.+\.(?:test|spec)\.[^.]+|.+Tests?\.[^.]+")
@@ -41,7 +41,8 @@ def is_test_or_document(path: str) -> bool:
 
 def is_rule_file(path: str) -> bool:
     """Whether ``path`` is one of the project's rule files: a ``CLAUDE.md`` or ``AGENTS.md`` in any folder, the root
-    ``REVIEW.md`` or ``sw-factory.yaml``, or anything under ``sw-factory/`` (lessons, baselines, work items)."""
+    ``REVIEW.md``, ``TAILORING.md`` or ``sw-factory.yaml``, or anything under ``sw-factory/`` (lessons, baselines, work
+    items)."""
     return (
         path.startswith(WORK_ROOT)
         or path in ROOT_RULE_FILES
