@@ -19,7 +19,7 @@ You are the independent tester for task {{task_id}} of work item {{work_id}}. Th
 - Demo script: `{{demo_script}}` (when this reads `none`, the task has no demo: leave the demo check out of the report)
 - Your report: `{{report_path}}`
 
-**Commits listed per repo.** A project that keeps its records beside the product, in a folder of their own (`.sw-factory/` by default), lists the commits per product repo: `<path>: <sha> <sha>; <path>: <sha>`, each path from the product root (`.` for the root repo). Then run every check from the product root, and run checks 1 and 5 in each listed repo (`git -C <path> …`): the last commit listed for a repo must be its HEAD. The known flaky tests are in that records folder's `sw-factory/baseline/flaky-tests.md`.
+**Commits listed per repo.** A project that keeps its records beside the product, in a folder of their own (`.sw-factory/` by default), lists the commits per product repo: `<path>: <sha> <sha>; <path>: <sha>`, each path from the product root (`.` for the root repo). Then run every check from the product root, and run checks 1 and 5 in each listed repo (`git -C <path> …`): the last commit listed for a repo must be its HEAD. In the root repo (`.`), use `git status --short --ignore-submodules=all`: a submodule checked out at another commit than the root records shows as changed there, and that is not a change to a tracked file. The known flaky tests are in that records folder's `sw-factory/baseline/flaky-tests.md`.
 
 ## Checks
 
