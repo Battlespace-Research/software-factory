@@ -220,9 +220,9 @@ def _tail(text: str) -> str:
     return "\n".join(lines)[-_STDERR_TAIL_CHARS:]
 
 
-def _extra_codex_args() -> list[str]:
-    """The arguments in ``FACTORY_CODEX_ARGS``; ``ConfigError`` for unbalanced quotes, a refused option or a ``-c``
-    override of a sandbox or approval key."""
+def _extra_codex_args(check: bool = True) -> list[str]:
+    """The arguments in ``FACTORY_CODEX_ARGS``; ``ConfigError`` for unbalanced quotes, and (with ``check``) a refused
+    option or a ``-c`` override of a sandbox or approval key. With ``check=False`` only the quotes are checked."""
     raw = os.environ.get(CODEX_ARGS_ENV, "")
     if not raw.strip():
         return []
@@ -231,6 +231,8 @@ def _extra_codex_args() -> list[str]:
         extra = shlex.split(raw, posix=(os.name != "nt"))
     except ValueError as err:
         raise ConfigError([f"{CODEX_ARGS_ENV}: cannot split {raw!r} into arguments: {err}"]) from None
+    if not check:
+        return extra
     refused = [arg for arg in extra if arg.strip("\"'").startswith(REFUSED_CODEX_ARGS)]
     problems = [
         f"{CODEX_ARGS_ENV}: {arg!r} is not allowed: it would override the sandbox, approval, output-file or "
@@ -392,13 +394,16 @@ def _reviewer_text(r: ResolvedRole, partial: Path, stdout: str) -> tuple[str, st
     return text, "" if text else "the run produced no output"
 
 
-def _stamp(r: ResolvedRole, inv: Invocation, extra: list[str], reference: str | None) -> str:
+def _stamp(r: ResolvedRole, inv: Invocation, extra: list[str], reference: str | None,
+           sandbox_check: bool = True) -> str:
     at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     line = (f"<!-- factory: role={r.role} vendor={r.vendor} model={r.model} effort={r.effort} "
             f"sandbox={inv.sandbox} ")
     if reference is not None:
         line += f"reference={reference} "
     line += f"at={at}"
+    if not sandbox_check:
+        line += " sandbox-check=off"
     if extra:
         line += f" extra={json.dumps(' '.join(extra))}"
     return line + " -->"
@@ -406,7 +411,7 @@ def _stamp(r: ResolvedRole, inv: Invocation, extra: list[str], reference: str | 
 
 def _execute(
     inv: Invocation, r: ResolvedRole, prompt_text: str, out_path: Path, partial: Path,
-    argv: list[str], extra: list[str], timeout_s: int,
+    argv: list[str], extra: list[str], timeout_s: int, sandbox_check: bool = True,
 ) -> RunResult:
     def failed(exit_code: int | None, why: str, suggest_fallback: bool = True) -> RunResult:
         _discard(out_path, partial)
@@ -434,13 +439,14 @@ def _execute(
     text, problem = _reviewer_text(r, partial, stdout)
     if problem:
         return failed(exit_code, problem)
-    stamp = _stamp(r, inv, extra, reference_marker(prompt_text))
+    stamp = _stamp(r, inv, extra, reference_marker(prompt_text), sandbox_check)
     partial.write_text(f"{text}\n\n{stamp}\n", encoding="utf-8", newline="\n")
     os.replace(partial, out_path)
     return RunResult(ok=True, exit_code=exit_code, out_path=out_path, stderr_tail=_tail(stderr), suggest_fallback=False)
 
 
-def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path: Path, timeout_s: int = 3600) -> RunResult:
+def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path: Path, timeout_s: int = 3600,
+                   sandbox_check: bool = True) -> RunResult:
     """Run a ``command`` invocation: prompt on stdin, the reviewer's text to ``out_path``.
 
     The vendor CLI is pointed at ``<out_path>.partial``, never at ``out_path``. On success the text
@@ -457,16 +463,17 @@ def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path:
     ``FACTORY_CODEX_ARGS`` environment variable; unbalanced quotes there, or an option in
     ``REFUSED_CODEX_ARGS`` (sandbox, approvals, output file or schema, working folder) or a ``-c`` override of a
     sandbox or approval key (``REFUSED_CODEX_CONFIG_KEYS``), raise ``ConfigError`` before anything is started,
-    created or deleted.
+    created or deleted. With ``sandbox_check=False`` (a project setting) only the quote check remains and the
+    stamp says ``sandbox-check=off``.
     """
     if inv.kind != "command" or not inv.argv:
         raise ValueError(f"run_invocation runs command invocations only, not {inv.kind!r}")
     out_path = Path(out_path)
     partial = out_path.with_name(out_path.name + PARTIAL_SUFFIX)
-    extra = _extra_codex_args() if r.vendor == "openai" else []
+    extra = _extra_codex_args(sandbox_check) if r.vendor == "openai" else []
     argv = _redirect_output(_with_extra(inv.argv, extra), out_path, partial)
     try:
-        return _execute(inv, r, prompt_text, out_path, partial, argv, extra, timeout_s)
+        return _execute(inv, r, prompt_text, out_path, partial, argv, extra, timeout_s, sandbox_check)
     except BaseException:
         _discard(out_path, partial)
         raise

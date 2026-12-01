@@ -832,3 +832,35 @@ def test_cli_role_run_unknown_role_exits_2(tmp_path, capsys):
 def test_cli_role_without_subcommand_exits_2(capsys):
     code, out, _ = run_cli(capsys, "role")
     assert code == 2 and "resolve" in out and "run" in out
+
+
+# --------------------------------------------------------------------------- the sandbox check can be turned off
+
+def test_refused_arg_allowed_when_check_off(tmp_path, table, fake_cli, monkeypatch):
+    monkeypatch.setenv("FACTORY_CODEX_ARGS", "--full-auto")
+    r, inv, out = lens(table, tmp_path)
+    assert run_invocation(inv, r, "prompt", out, sandbox_check=False).ok
+    stamp = out.read_text(encoding="utf-8").splitlines()[-1]
+    assert "sandbox-check=off" in stamp and "--full-auto" in stamp
+
+
+def test_refused_arg_still_refused_by_default(tmp_path, table, fake_cli, monkeypatch):
+    monkeypatch.setenv("FACTORY_CODEX_ARGS", "--full-auto")
+    r, inv, out = lens(table, tmp_path)
+    with pytest.raises(ConfigError):
+        run_invocation(inv, r, "prompt", out)
+
+
+def test_unbalanced_quotes_refused_even_when_off(tmp_path, table, fake_cli, monkeypatch):
+    monkeypatch.setenv("FACTORY_CODEX_ARGS", '-c "oops')
+    r, inv, out = lens(table, tmp_path)
+    with pytest.raises(ConfigError) as e:
+        run_invocation(inv, r, "prompt", out, sandbox_check=False)
+    assert "FACTORY_CODEX_ARGS" in e.value.problems[0]
+
+
+def test_stamp_unchanged_when_check_on(tmp_path, table, fake_cli):
+    r, inv, out = lens(table, tmp_path)
+    assert run_invocation(inv, r, "prompt", out).ok
+    stamp = out.read_text(encoding="utf-8").splitlines()[-1]
+    assert PROVENANCE.match(stamp) and "sandbox-check" not in stamp

@@ -138,6 +138,13 @@ def _load_role_table(project: Path | None) -> RoleTable:
     return load_role_table(factory_home() / "config" / "roles.yaml", overrides)
 
 
+def _sandbox_check(project: Path | None) -> bool:
+    """Whether the reviewer sandbox check is on: a project's ``review.sandbox_check`` (default on)."""
+    if project is None:
+        return True
+    return load_project_config(project / PROJECT_CONFIG if project.is_dir() else project).sandbox_check
+
+
 def _cmd_role_help(args: argparse.Namespace) -> int:
     args.role_parser.print_help()
     return EXIT_USAGE
@@ -173,7 +180,7 @@ def _cmd_role_run(args: argparse.Namespace) -> int:
             prompt_text = args.prompt.read_text(encoding="utf-8-sig")
         except OSError as err:
             return _print_problems([f"cannot read the prompt file {args.prompt}: {err}"])
-        result = run_invocation(inv, r, prompt_text, args.out)
+        result = run_invocation(inv, r, prompt_text, args.out, sandbox_check=_sandbox_check(args.project))
     except ConfigError as err:
         return _print_problems(err.problems)
     if result.ok:
