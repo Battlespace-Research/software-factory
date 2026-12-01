@@ -546,6 +546,28 @@ def _target_reviewed(repo: Path, path: str, wanted: str | None) -> tuple[bool, s
     return True, f"HEAD {head[:12]} is the commit the panel passed; no uncommitted changes in tracked files"
 
 
+def _records_clean(records: Path) -> tuple[bool, str]:
+    """No tracked file of the records home has uncommitted changes (untracked files, such as an earlier gate
+    report, are fine)."""
+    modified = tracked_changes(records)
+    if modified:
+        return False, f"uncommitted changes in {len(modified)} tracked file(s) of the records home: {_name_paths([m[3:] for m in modified])}"
+    return True, "no uncommitted changes in tracked files of the records home"
+
+
+def _id_unused_in_records(item: WorkItem) -> tuple[bool, str]:
+    """Ids are allocated in the records home: no other folder under its ``sw-factory/work/`` (as the working
+    folders are, committed or not) carries this item's id."""
+    prefix = f"{item.id}-"  # the dash keeps FEA-1 apart from FEA-12
+    others = sorted(
+        entry.name for entry in item.path.parent.iterdir()
+        if entry.is_dir() and entry.name.startswith(prefix) and entry.name != item.path.name
+    )
+    if others:
+        return False, f"{item.id} is already used by {', '.join(WORK_ROOT_GIT + name for name in others)} in the records home"
+    return True, f"no other {WORK_ROOT_GIT}{prefix}* folder than {item.path.name} in the records home"
+
+
 def _target_size(repo: Path, cfg: ProjectConfig, base: str) -> tuple[bool, str]:
     refs = _base_refs(repo, base)
     if not refs:
@@ -637,7 +659,8 @@ def run_gate_beside(
     for state in states:
         repo = target_folder(paths, state.path)
         checks.append(_run_check(f"size-cap {state.path}", lambda: _target_size(repo, cfg, state.base)))
-    checks.append(GateCheck("id-unused-on-base", True, "ids are allocated in the records home"))
+    checks.append(_run_check("records-clean", lambda: _records_clean(paths.records)))
+    checks.append(_run_check("id-unused-on-base", lambda: _id_unused_in_records(item)))
     if states and verified is not None:
         cited = {state.path: wanted[state.path] for state in states if state.path in wanted}
         checks.append(_run_check("verify-full", lambda: _cited_beside(paths.records, verified[0], cited)))

@@ -1148,7 +1148,7 @@ def test_gate_beside_passes_when_reviewed_and_base_merged(beside_project):
         for kind in ("base-merged", "reviewed-commit", "size-cap"):
             assert f"{kind} {path}" in names
     assert "id-unused-on-base" in names and "verify-full" in names and "spot-check" in names
-    assert check(report, "id-unused-on-base").detail == "ids are allocated in the records home"
+    assert check(report, "id-unused-on-base").ok and check(report, "records-clean").ok
     assert report.commit == reviewed_value(beside_project)
 
 
@@ -1296,3 +1296,25 @@ def test_cli_gate_beside_writes_the_report_in_the_records_home(beside_project, m
     text = (beside_project.item.path / "merge-gate.md").read_text(encoding="utf-8")
     assert text.splitlines()[1] == f"Commit: {reviewed}"
     assert cli.main(["gate", "FEA-1", "--spot-check", "  "]) == 1
+
+
+def test_gate_beside_fails_on_a_duplicate_id_in_the_records(beside_project):
+    (beside_project.item.path.parent / "FEA-1-other").mkdir()
+    (beside_project.item.path.parent / "FEA-12-unrelated").mkdir()
+    report = gate_beside(beside_project)
+    assert not report.ok
+    found = check(report, "id-unused-on-base")
+    assert not found.ok and "FEA-1-other" in found.detail and "FEA-12" not in found.detail
+
+
+def test_gate_beside_fails_when_the_records_home_has_tracked_changes(beside_project):
+    readme = beside_project.records / "README.md"
+    readme.write_text("edited\n", encoding="utf-8")
+    report = gate_beside(beside_project)
+    assert not report.ok
+    assert not check(report, "records-clean").ok and "README.md" in check(report, "records-clean").detail
+
+
+def test_gate_beside_untracked_records_files_are_fine(beside_project):
+    (beside_project.item.path / "merge-gate.md").write_text("GATE: PASS\n", encoding="utf-8")
+    assert check(gate_beside(beside_project), "records-clean").ok
