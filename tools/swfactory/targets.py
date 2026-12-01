@@ -89,7 +89,7 @@ def default_base(repo: Path, cfg: ProjectConfig, path: str) -> str:
     return named.removeprefix("origin/") or cfg.base_branch
 
 
-def _folder(paths: ProjectPaths, path: str) -> Path:
+def target_folder(paths: ProjectPaths, path: str) -> Path:
     return paths.root if path == "." else paths.root / path
 
 
@@ -116,7 +116,7 @@ def _foreign(branch: str | None, prefix: str, own: str) -> bool:
     return bool(branch and prefix and branch.startswith(prefix) and branch != own)
 
 
-def _tracked_changes(repo: Path) -> list[str]:
+def tracked_changes(repo: Path) -> list[str]:
     out = run_git(repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
     return [line for line in out.splitlines() if line.strip()]
 
@@ -126,7 +126,7 @@ def start_target(
 ) -> TargetState:
     """Switch the target to the item's branch (cutting it from the base when new) and record it in targets.yaml."""
     path = normalize_target_path(path)
-    folder = _folder(paths, path)
+    folder = target_folder(paths, path)
     _require_repo_top(folder, path)
     branch = f"{cfg.branch_prefix}{item.id}-{item.slug}"
     here = current_branch(folder)
@@ -137,7 +137,7 @@ def start_target(
     stored = next((s for s in read_targets(item.path) if s.path == path), None)
     base = stored.base if stored else default_base(folder, cfg, path)
     if here != branch:
-        changes = _tracked_changes(folder)
+        changes = tracked_changes(folder)
         if changes and not allow_dirty:
             raise GitError(
                 f"target {path!r} has tracked changes; commit them or set them aside first "
@@ -165,7 +165,7 @@ def check_target(paths: ProjectPaths, item: WorkItem, path: str, fix: bool = Fal
     """Whether the target is on the item's branch; with ``fix``, switch it back (never off another item's branch)."""
     path = normalize_target_path(path)
     state = _entry(item, path)
-    folder = _folder(paths, path)
+    folder = target_folder(paths, path)
     here = current_branch(folder)
     if here == state.branch:
         return TargetCheck(path, True, here, "on the item's branch", [])
@@ -188,7 +188,7 @@ def finish_target(paths: ProjectPaths, item: WorkItem, path: str, delete_branch:
     """Switch the target back to its base; with ``delete_branch``, delete the item's branch if it is merged."""
     path = normalize_target_path(path)
     state = _entry(item, path)
-    folder = _folder(paths, path)
+    folder = target_folder(paths, path)
     here = current_branch(folder)
     if _foreign(here, _prefix(item, state.branch), state.branch):
         raise GitError(f"target {path!r} is on {here}, another work item's branch; not switching it away")
@@ -199,14 +199,14 @@ def finish_target(paths: ProjectPaths, item: WorkItem, path: str, delete_branch:
 
 
 def target_heads(paths: ProjectPaths, item: WorkItem) -> dict[str, str]:
-    return {s.path: run_git(_folder(paths, s.path), "rev-parse", "HEAD") for s in read_targets(item.path)}
+    return {s.path: run_git(target_folder(paths, s.path), "rev-parse", "HEAD") for s in read_targets(item.path)}
 
 
 def target_diff(paths: ProjectPaths, item: WorkItem) -> str:
     """Per target a ``### <path> (<start>..<head>)`` line and the diff from the start commit to HEAD."""
     sections = []
     for state in read_targets(item.path):
-        folder = _folder(paths, state.path)
+        folder = target_folder(paths, state.path)
         head = run_git(folder, "rev-parse", "HEAD")
         diff = run_git(folder, "diff", f"{state.start}..HEAD")
         sections.append(f"### {state.path} ({state.start[:_SHORT]}..{head[:_SHORT]})\n{diff}\n")

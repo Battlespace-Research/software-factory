@@ -16,7 +16,8 @@ import pytest
 
 from swfactory import cli
 from swfactory.gitutil import run_git
-from swfactory.mergegate import GateCheck, GateReport, run_gate, write_gate_report
+from swfactory.config import TargetConfig
+from swfactory.mergegate import GateCheck, GateReport, run_gate, run_gate_beside, write_gate_report
 from swfactory.panel import PanelResult, write_panel_summary
 from swfactory.workitems import WorkItem, create_work_item, write_status
 
@@ -1118,3 +1119,180 @@ def test_gate_verify_full_unset_fails_the_check(work, gate_cfg):
     result = check(gate(work, unset), "verify-full")
     assert not result.ok and "no full verify command is set" in result.detail
     assert check(gate(work, unset, run_verify=False), "verify-full").detail == "skipped"
+
+
+# --------------------------------------------------------------------------- the gate with targets (beside layout)
+
+def reviewed_value(project) -> str:
+    return f".@{head(project.product)}, plugins/radio@{head(project.radio)}"
+
+
+def gate_beside(project, **kwargs) -> GateReport:
+    reviewed = kwargs.pop("reviewed", None) or reviewed_value(project)
+    spot = kwargs.pop("spot_check", SPOT)
+    return run_gate_beside(project.paths, kwargs.pop("cfg", project.cfg), project.item, reviewed, spot, **kwargs)
+
+
+def counter_command(root: Path) -> str:
+    """A verify command that appends one line to ``count.txt`` in its working directory."""
+    script = root / "count_runs.py"
+    script.write_text("open('count.txt', 'a').write('x\\n')\n", encoding="utf-8")
+    return f'"{sys.executable}" "{script}"'
+
+
+def test_gate_beside_passes_when_reviewed_and_base_merged(beside_project):
+    report = gate_beside(beside_project)
+    assert report.ok, [c for c in report.checks if not c.ok]
+    names = [c.name for c in report.checks]
+    for path in (".", "plugins/radio"):
+        for kind in ("base-merged", "reviewed-commit", "size-cap"):
+            assert f"{kind} {path}" in names
+    assert "id-unused-on-base" in names and "verify-full" in names and "spot-check" in names
+    assert check(report, "id-unused-on-base").detail == "ids are allocated in the records home"
+    assert report.commit == reviewed_value(beside_project)
+
+
+def test_gate_beside_fails_when_a_target_moved_after_review(beside_project):
+    reviewed = reviewed_value(beside_project)
+    commit_file(beside_project.radio, "late.txt", message="a late change")
+    report = gate_beside(beside_project, reviewed=reviewed)
+    assert not report.ok
+    assert not check(report, "reviewed-commit plugins/radio").ok
+    assert check(report, "reviewed-commit .").ok
+
+
+def test_gate_beside_fails_on_a_tracked_change(beside_project):
+    (beside_project.radio / "feature.txt").write_text("edited\n", encoding="utf-8")
+    report = gate_beside(beside_project)
+    assert not check(report, "reviewed-commit plugins/radio").ok
+    assert "uncommitted" in check(report, "reviewed-commit plugins/radio").detail
+
+
+def test_gate_beside_fails_for_a_target_missing_from_the_reviewed_value(beside_project):
+    report = gate_beside(beside_project, reviewed=f".@{head(beside_project.product)}")
+    assert not check(report, "reviewed-commit plugins/radio").ok
+    assert "plugins/radio" in check(report, "reviewed-commit plugins/radio").detail
+
+
+def test_gate_beside_with_a_bare_sha_is_an_error(beside_project):
+    with pytest.raises(ValueError, match="<path>@<sha>"):
+        gate_beside(beside_project, reviewed=head(beside_project.product))
+
+
+def test_gate_beside_fails_when_base_is_ahead(beside_project):
+    advance_base(beside_project.radio, "other.txt")
+    report = gate_beside(beside_project)
+    assert not check(report, "base-merged plugins/radio").ok
+    assert check(report, "base-merged .").ok
+
+
+def test_gate_beside_size_cap_is_per_target(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, size_cap=9)
+    report = gate_beside(beside_project, cfg=cfg)
+    assert not check(report, "size-cap .").ok and not check(report, "size-cap plugins/radio").ok
+    assert check(gate_beside(beside_project), "size-cap .").detail == "10 lines (cap 400)"
+
+
+def test_gate_beside_size_cap_leaves_out_generated_files(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, size_cap=9, generated=["feature.txt"])
+    assert check(gate_beside(beside_project, cfg=cfg), "size-cap .").ok
+
+
+def test_gate_beside_runs_each_distinct_full_verify_once(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, verify_full=counter_command(beside_project.product))
+    assert gate_beside(beside_project, cfg=cfg).ok
+    assert (beside_project.product / "count.txt").read_text(encoding="utf-8").splitlines() == ["x"]
+
+
+def test_gate_beside_runs_a_command_per_distinct_verify_in_the_product_root(beside_project):
+    cfg = dataclasses.replace(
+        beside_project.cfg,
+        verify_full=counter_command(beside_project.product),
+        targets={"plugins/radio": TargetConfig(verify_full=py("print('radio')"))},
+    )
+    report = gate_beside(beside_project, cfg=cfg)
+    assert report.ok
+    assert (beside_project.product / "count.txt").read_text(encoding="utf-8").splitlines() == ["x"]
+    assert [c.name for c in report.checks if c.name.startswith("verify-full")] == [
+        "verify-full .", "verify-full plugins/radio"
+    ]
+
+
+def test_gate_beside_missing_full_verify_fails_that_check(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, verify_full=None)
+    report = gate_beside(beside_project, cfg=cfg)
+    assert not report.ok
+    assert check(report, "verify-full .").detail == "no full verify command is set for ."
+    assert check(report, "verify-full plugins/radio").detail == "no full verify command is set for plugins/radio"
+
+
+def test_gate_beside_builds_ask_needs_approval(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, builds="ask")
+    report = gate_beside(beside_project, cfg=cfg)
+    assert not check(report, "verify-full").ok and "ask the owner" in check(report, "verify-full").detail
+    assert gate_beside(beside_project, cfg=cfg, builds_approved=True).ok
+
+
+def test_gate_beside_a_targets_own_builds_setting_asks_for_its_command(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, targets={"plugins/radio": TargetConfig(builds="ask")})
+    assert not gate_beside(beside_project, cfg=cfg).ok
+    assert gate_beside(beside_project, cfg=cfg, builds_approved=True).ok
+
+
+def test_gate_beside_no_verify_skips_the_command(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, verify_full=py("import sys; sys.exit(3)"))
+    assert not gate_beside(beside_project, cfg=cfg).ok
+    report = gate_beside(beside_project, cfg=cfg, run_verify=False)
+    assert report.ok and check(report, "verify-full").detail == "skipped"
+
+
+def test_gate_beside_cites_an_earlier_run_from_the_records_home(beside_project):
+    cfg = dataclasses.replace(beside_project.cfg, verify_full=py("import sys; sys.exit(3)"))
+    reviewed = reviewed_value(beside_project)
+    prior = run_gate_beside(beside_project.paths, beside_project.cfg, beside_project.item, reviewed, SPOT)
+    assert prior.ok
+    write_gate_report(beside_project.item.path, prior)
+    relative = (beside_project.item.path / "merge-gate.md").relative_to(beside_project.records).as_posix()
+    report = gate_beside(beside_project, cfg=cfg, reviewed=reviewed, verified=(relative, reviewed))
+    assert check(report, "verify-full").ok and report.ok
+    assert relative in check(report, "verify-full").detail
+
+
+def test_gate_beside_a_cited_report_must_show_a_pass_on_the_reviewed_commits(beside_project):
+    reviewed = reviewed_value(beside_project)
+    report_file = beside_project.item.path / "tester.md"
+    report_file.write_text("RESULT: PASS\nthe change was tested on abcdef123456\n", encoding="utf-8")
+    relative = report_file.relative_to(beside_project.records).as_posix()
+    report = gate_beside(beside_project, reviewed=reviewed, verified=(relative, reviewed))
+    assert not check(report, "verify-full").ok
+
+
+def test_gate_beside_citing_a_missing_report_fails(beside_project):
+    report = gate_beside(beside_project, verified=("nope.md", "abc"))
+    assert not check(report, "verify-full").ok and "nope.md" in check(report, "verify-full").detail
+
+
+def test_gate_beside_needs_a_spot_check(beside_project):
+    assert not check(gate_beside(beside_project, spot_check=" "), "spot-check").ok
+
+
+def test_gate_beside_without_targets_fails(beside_project):
+    (beside_project.item.path / "targets.yaml").unlink()
+    report = gate_beside(beside_project, reviewed="x@y")
+    assert not report.ok and not check(report, "targets").ok
+
+
+def test_cli_gate_beside_writes_the_report_in_the_records_home(beside_project, monkeypatch, capsys):
+    monkeypatch.chdir(beside_project.records)
+    reviewed = reviewed_value(beside_project)
+    write_panel_summary(beside_project.item.path, "T1", 1, PanelResult("PASS", [], [], [], {}, reviewed))
+    (beside_project.records / "sw-factory.yaml").write_text(
+        "project: demo\nlayout: beside\nproduct_root: ../../repo\napprovers: [owner]\n"
+        f"verify:\n  quick: q\n  full: {yaml_string(beside_project.cfg.verify_full)}\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["gate", "FEA-1", "--spot-check", SPOT]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "GATE: PASS"
+    text = (beside_project.item.path / "merge-gate.md").read_text(encoding="utf-8")
+    assert text.splitlines()[1] == f"Commit: {reviewed}"
+    assert cli.main(["gate", "FEA-1", "--spot-check", "  "]) == 1

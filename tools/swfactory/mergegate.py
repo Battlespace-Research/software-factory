@@ -34,10 +34,21 @@ from pathlib import Path
 
 from swfactory.config import ProjectConfig
 from swfactory.gitutil import GitError, ref_exists, run_git
+from swfactory.locate import ProjectPaths
+from swfactory.panel import format_target_commits, parse_target_commits
 from swfactory.paths import commits_by_item, is_document, is_rule_file
+from swfactory.targets import read_targets, target_folder, target_settings, tracked_changes
 from swfactory.workitems import WORK_ROOT_GIT, WorkItem, ids_in_use, with_letter_suffix
 
-__all__ = ["GATE_FILE", "GateCheck", "GateReport", "render_gate_report", "run_gate", "write_gate_report"]
+__all__ = [
+    "GATE_FILE",
+    "GateCheck",
+    "GateReport",
+    "render_gate_report",
+    "run_gate",
+    "run_gate_beside",
+    "write_gate_report",
+]
 
 GATE_FILE = "merge-gate.md"
 
@@ -332,9 +343,12 @@ def _size_cap(repo: Path, cfg: ProjectConfig, refs: list[_BaseRef], item_id: str
         what = ""
     else:
         what = f"{item_id}'s own commits; "
-    lines = _changed_lines(numstat, cfg.generated)
-    measured = f"{what}{lines} lines (cap {cfg.size_cap})"
-    if lines <= cfg.size_cap:
+    return _under_cap(_changed_lines(numstat, cfg.generated), cfg.size_cap, what)
+
+
+def _under_cap(lines: int, cap: int, what: str = "") -> tuple[bool, str]:
+    measured = f"{what}{lines} lines (cap {cap})"
+    if lines <= cap:
         return True, measured
     return False, f"{measured}; split the work"
 
@@ -428,16 +442,23 @@ def _verify_full(
 ) -> tuple[bool, str]:
     if verified is not None:
         return _cited_run(repo, *verified)
+    return _run_verify(cfg.verify_full, repo, cfg.builds, run_verify, builds_approved, "")
+
+
+def _run_verify(
+    command: str | None, cwd: Path, builds: str, run_verify: bool, builds_approved: bool, label: str
+) -> tuple[bool, str]:
+    """Run a full verify ``command`` in ``cwd``. ``label`` names what it is for, in the message of a missing command."""
     if not run_verify:
         return True, "skipped"
-    if cfg.builds == "ask" and not builds_approved:
+    if builds == "ask" and not builds_approved:
         return False, "ask the owner before the full build"
-    if cfg.verify_full is None:
-        return False, "no full verify command is set"
+    if command is None:
+        return False, "no full verify command is set" + (f" for {label}" if label else "")
     try:
-        done = subprocess.run(cfg.verify_full, shell=True, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True)
+        done = subprocess.run(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True)
     except OSError as err:
-        return False, f"cannot run the verify command {cfg.verify_full!r}: {err}"
+        return False, f"cannot run the verify command {command!r}: {err}"
     output = (done.stdout + done.stderr).decode("utf-8", errors="replace")
     lines = [line.rstrip() for line in output.splitlines()]
     while lines and not lines[-1]:
@@ -496,6 +517,135 @@ def run_gate(
         _run_check("spot-check", lambda: _spot_check(spot_check)),
     ]
     return GateReport(checks, all(check.ok for check in checks), head)
+
+
+# --------------------------------------------------------------------------- the gate with targets (beside layout)
+
+def _target_reviewed(repo: Path, path: str, wanted: str | None) -> tuple[bool, str]:
+    """HEAD of the target is the commit the panel passed for it, and no tracked file differs from HEAD (a
+    submodule pointer does not count). A target the reviewed value does not name fails."""
+    if wanted is None:
+        return False, f"the reviewed commit names no commit for {path}; run the panel again"
+    head = run_git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+    problems = []
+    if wanted.startswith("-"):
+        problems.append(f"{wanted!r} does not name the commit the panel passed")
+    else:
+        try:
+            reviewed = run_git(repo, "rev-parse", "--verify", "--quiet", f"{wanted}^{{commit}}")
+        except GitError:
+            problems.append(f"the reviewed commit {wanted} is not a commit in {path}")
+        else:
+            if head != reviewed:
+                problems.append(f"HEAD is {head[:12]} but the panel passed {reviewed[:12]}; run the panel again on HEAD")
+    modified = tracked_changes(repo)
+    if modified:
+        problems.append(f"uncommitted changes in {len(modified)} tracked file(s): {_name_paths([m[3:] for m in modified])}")
+    if problems:
+        return False, "; ".join(problems)
+    return True, f"HEAD {head[:12]} is the commit the panel passed; no uncommitted changes in tracked files"
+
+
+def _target_size(repo: Path, cfg: ProjectConfig, base: str) -> tuple[bool, str]:
+    refs = _base_refs(repo, base)
+    if not refs:
+        return _missing_base(base)
+    numstat = run_git(repo, "diff", "--numstat", "-z", "-M", f"{refs[0].full}...HEAD")
+    return _under_cap(_changed_lines(numstat, cfg.generated), cfg.size_cap)
+
+
+def _cited_beside(records: Path, report: str, reviewed: dict[str, str]) -> tuple[bool, str]:
+    """The verify-full check when an earlier passing run is cited: the report (under the records home) shows a
+    full run that passed on these commits. Each target is checked to be at its commit, so nothing changed since."""
+    path = Path(report)
+    full = path if path.is_absolute() else records / path
+    try:
+        relative = full.resolve().relative_to(Path(records).resolve()).as_posix()
+    except ValueError:
+        return False, f"the cited report {report} is not in the records home"
+    try:
+        text = full.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        return False, f"cannot read the cited report {report}: {err}"
+    if text.startswith("GATE: "):
+        reasons = [_earlier_run_passed(text, format_target_commits(reviewed))]
+    else:  # a tester's or verify note names each commit
+        reasons = [_earlier_run_passed(text, sha) for sha in reviewed.values()]
+    why = next((reason for reason in reasons if reason), None)
+    if why:
+        return False, f"the cited report {relative} does not show a passing full run on the reviewed commits: {why}"
+    return True, f"not run again: {relative} shows it passed on {format_target_commits(reviewed)}"
+
+
+def _verify_targets(
+    paths: ProjectPaths, cfg: ProjectConfig, targets: list[str], run_verify: bool, builds_approved: bool
+) -> list[GateCheck]:
+    """``verify-full``: the full command of each target (its own setting, else the project's), run once per
+    distinct command in the product root. The check is named ``verify-full`` when one command serves every
+    target, and ``verify-full <paths>`` per command otherwise."""
+    commands: dict[str | None, list[str]] = {}
+    asks: dict[str | None, bool] = {}
+    for path in targets:
+        settings = target_settings(cfg, path)
+        commands.setdefault(settings.verify_full, []).append(path)
+        asks[settings.verify_full] = asks.get(settings.verify_full, False) or settings.builds == "ask"
+    one_for_all = len(commands) == 1 and None not in commands
+    checks = []
+    for command, group in commands.items():
+        # a target with no command fails on its own, so the report names each one
+        for labelled in [[path] for path in group] if command is None else [group]:
+            label = ", ".join(labelled)
+            ok, detail = _run_verify(
+                command, paths.root, "ask" if asks[command] else "allow", run_verify, builds_approved, label
+            )
+            checks.append(GateCheck("verify-full" if one_for_all else f"verify-full {label}", ok, detail))
+    return checks
+
+
+def run_gate_beside(
+    paths: ProjectPaths,
+    cfg: ProjectConfig,
+    item: WorkItem,
+    reviewed: str,
+    spot_check: str,
+    run_verify: bool = True,
+    builds_approved: bool = False,
+    verified: tuple[str, str] | None = None,
+) -> GateReport:
+    """The gate for an item whose code is in the product's own repos (``targets.yaml``): the base, reviewed-commit
+    and size checks run once per target (named ``<check> <path>``), the full verify once per distinct command, and
+    ids are the records home's business. ``reviewed`` is the panel's ``<path>@<sha>, ...`` value; a value that is
+    not that raises ``ValueError``. ``verified`` cites an earlier run: a report under the records home."""
+    wanted = parse_target_commits(reviewed)
+    states = read_targets(item.path)
+    checks: list[GateCheck] = []
+    if not states:
+        checks.append(GateCheck(
+            "targets", False, f"{item.id} has no targets; run `sw-factory target start {item.id} <path>` first"))
+    heads: dict[str, str] = {}
+    for state in states:
+        with contextlib.suppress(GitError):
+            heads[state.path] = run_git(target_folder(paths, state.path), "rev-parse", "--verify", "HEAD^{commit}")
+    for state in states:
+        repo = target_folder(paths, state.path)
+        refs = _base_refs(repo, state.base)
+        checks.append(_run_check(f"base-merged {state.path}", lambda: _base_merged(repo, state.base, refs)))
+    for state in states:
+        repo = target_folder(paths, state.path)
+        checks.append(_run_check(
+            f"reviewed-commit {state.path}", lambda: _target_reviewed(repo, state.path, wanted.get(state.path))))
+    for state in states:
+        repo = target_folder(paths, state.path)
+        checks.append(_run_check(f"size-cap {state.path}", lambda: _target_size(repo, cfg, state.base)))
+    checks.append(GateCheck("id-unused-on-base", True, "ids are allocated in the records home"))
+    if states and verified is not None:
+        cited = {state.path: wanted[state.path] for state in states if state.path in wanted}
+        checks.append(_run_check("verify-full", lambda: _cited_beside(paths.records, verified[0], cited)))
+    elif states:
+        checks.extend(_verify_targets(paths, cfg, [state.path for state in states], run_verify, builds_approved))
+    checks.append(_run_check("spot-check", lambda: _spot_check(spot_check)))
+    commit = format_target_commits(heads) if states and len(heads) == len(states) else ""
+    return GateReport(checks, all(check.ok for check in checks), commit)
 
 
 # --------------------------------------------------------------------------- the report file

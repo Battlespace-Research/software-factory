@@ -217,3 +217,51 @@ def cfg_beside(cfg: ProjectConfig) -> ProjectConfig:
 def records_repo(tmp_path: Path, isolated_git_config: None) -> Path:
     """A records home: a git repo on ``main`` with one commit and no remote."""
     return make_git_repo(tmp_path, "main", with_origin=False)
+
+
+# --------------------------------------------------------------------------- a beside-layout project
+
+@dataclass
+class BesideProject:
+    """A product repo (``.``), a repo nested in it (``plugins/radio``) and a records repo next to the product, with
+    work item FEA-1 started on both product repos and one commit made on each."""
+
+    paths: "ProjectPaths"
+    product: Path
+    radio: Path
+    records: Path
+    item: "WorkItem"
+    cfg: ProjectConfig
+
+
+@pytest.fixture
+def beside_project(git_repo: Path, tmp_path: Path, isolated_git_config: None, cfg_beside: ProjectConfig) -> BesideProject:
+    from swfactory.locate import ProjectPaths
+    from swfactory.targets import start_target
+    from swfactory.workitems import WorkItem
+
+    def git(repo: Path, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+    radio_src = tmp_path / "radio-src"
+    radio_src.mkdir()
+    (git_repo / "plugins").mkdir()
+    radio = Path(shutil.move(str(make_git_repo(radio_src, "main", with_origin=True)), str(git_repo / "plugins" / "radio")))
+    (tmp_path / "records").mkdir()
+    records = make_git_repo(tmp_path / "records", "main", with_origin=False)
+    (records / "sw-factory.yaml").write_text(
+        "project: demo\nlayout: beside\nproduct_root: ../../repo\napprovers: [owner]\n"
+        "verify:\n  quick: q\n  full: f\n",
+        encoding="utf-8",
+    )
+    folder = records / "sw-factory" / "work" / "FEA-1-demo"
+    folder.mkdir(parents=True)
+    item = WorkItem("FEA-1", "feature", "demo", "Demo", "sw-factory/FEA-1-demo", folder)
+    paths = ProjectPaths(records=records, root=git_repo, layout="beside")
+    cfg = dataclasses.replace(cfg_beside, verify_full=f'"{sys.executable}" -c "print(1)"')
+    for repo, target in ((git_repo, "."), (radio, "plugins/radio")):
+        start_target(paths, cfg, item, target)
+        (repo / "feature.txt").write_text("".join(f"line {n}\n" for n in range(10)), encoding="utf-8", newline="\n")
+        git(repo, "add", "feature.txt")
+        git(repo, "commit", "-q", "-m", "add the feature")
+    return BesideProject(paths, git_repo, radio, records, item, cfg)

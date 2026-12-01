@@ -16,6 +16,7 @@ from swfactory.panel import (
     combine,
     latest_passing_commit,
     lenses_to_run,
+    parse_target_commits,
     render_panel_summary,
     review_path,
     write_panel_summary,
@@ -824,3 +825,51 @@ def test_latest_reviewed_commit_prefers_a_later_round_of_the_same_task(tmp_path)
     (tmp_path / "reviews" / "disposition-T1-r5.md").write_text("x\n", encoding="utf-8")
     write_summary(tmp_path, "T1", 6, "PASS", "bbb")  # the confirmation round of a tester-FAIL fix
     assert latest_reviewed_commit(tmp_path, 5) == "bbb"
+
+
+# --------------------------------------------------------------------------- targets in the beside layout
+
+def test_parse_target_commits():
+    assert parse_target_commits("ui@a1, plugins/radio@b2") == {"ui": "a1", "plugins/radio": "b2"}
+    assert parse_target_commits(".@c3") == {".": "c3"}
+
+
+@pytest.mark.parametrize("value", ["abc123", "ui@a1, b2", "@a1", "ui@"])
+def test_parse_target_commits_refuses_a_value_that_is_not_one_per_target(value):
+    with pytest.raises(ValueError, match="<path>@<sha>"):
+        parse_target_commits(value)
+
+
+def beside_review(beside_project, review_md: str = REVIEW_MD) -> Path:
+    (beside_project.records / "REVIEW.md").write_text(review_md % 5 if "%d" in review_md else review_md, encoding="utf-8")
+    work = beside_project.item.path
+    for lens in ("correctness", "security", "maintainability", "spec"):
+        write_review(work, "T1", 1, lens, PASS)
+    return work
+
+
+def test_combine_beside_records_each_target_head(beside_project, capsys):
+    work = beside_review(beside_project)
+    cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"])
+    assert "VERDICT: PASS" in capsys.readouterr().out
+    expected = f".@{git(beside_project.product, 'rev-parse', 'HEAD')}, plugins/radio@{git(beside_project.radio, 'rev-parse', 'HEAD')}"
+    summary = panel_path(work, "T1", 1).read_text(encoding="utf-8").splitlines()
+    assert summary[1] == f"Commit: {expected}"
+
+
+def test_combine_beside_keeps_an_explicit_commit(beside_project, capsys):
+    work = beside_review(beside_project)
+    assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1", "--commit", ".@a1, plugins/radio@b2"]) == 0
+    assert panel_path(work, "T1", 1).read_text(encoding="utf-8").splitlines()[1] == "Commit: .@a1, plugins/radio@b2"
+
+
+def test_code_lines_beside_sums_targets(beside_project, capsys):
+    work = beside_review(beside_project, WHEN_REVIEW_MD.replace("code-lines>5", "code-lines>15"))
+    assert cli.main(["panel", "lenses", str(work), "--task", "T1", "--round", "1"]) == 0
+    assert "# not run: maintainability" not in capsys.readouterr().out  # 10 + 10 = 20 > 15
+
+
+def test_code_lines_beside_one_target_alone_is_not_enough(beside_project, capsys):
+    work = beside_review(beside_project, WHEN_REVIEW_MD.replace("code-lines>5", "code-lines>25"))
+    assert cli.main(["panel", "lenses", str(work), "--task", "T1", "--round", "1"]) == 0
+    assert "# not run: maintainability (code-lines>25: the change has 20 lines of code)" in capsys.readouterr().out

@@ -36,12 +36,14 @@ from swfactory.config import (
     normalize_target_path,
 )
 from swfactory.gitutil import GitError
-from swfactory.mergegate import run_gate, write_gate_report
+from swfactory.mergegate import run_gate, run_gate_beside, write_gate_report
 from swfactory.panel import (
     code_lines,
     combine,
+    format_target_commits,
     latest_reviewed_commit,
     lenses_to_run,
+    parse_target_commits,
     render_panel_summary,
     rule_lenses,
     write_panel_summary,
@@ -67,10 +69,11 @@ from swfactory.targets import (
     read_targets,
     start_target,
     target_diff,
+    target_folder,
     target_heads,
 )
 from swfactory.locate import ProjectPaths, find_project
-from swfactory.tracks import TRACK_PREFIX, find_project_root, track_for_id
+from swfactory.tracks import TRACK_PREFIX, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
 COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target"}
@@ -199,6 +202,19 @@ def _head_commit(root: Path) -> str:
     return sha
 
 
+def _reviewed_commit(work_dir: Path) -> str:
+    """What a panel summary records as the commit under review: HEAD of the project, or in the beside layout
+    each target's HEAD (the records repo's own HEAD is not product code)."""
+    paths = project_from_option(work_dir)
+    if paths.layout != "beside":
+        return _head_commit(paths.records)
+    item = find_work_item(paths.records, work_dir.resolve().name)
+    heads = target_heads(paths, item)
+    if not heads:
+        raise ValueError(f"{item.id} has no targets to review; run `sw-factory target start {item.id} <path>` first")
+    return format_target_commits(heads)
+
+
 def _print_text(text: str) -> None:
     """Print ``text``, replacing any character the console's encoding cannot show. An uncaught
     ``UnicodeEncodeError`` would exit 1, which ``panel combine`` uses to say CHANGES."""
@@ -211,9 +227,11 @@ def _task_lenses(
 ) -> tuple[ReviewConfig, list[str], dict[str, str], list[str]]:
     """The project's REVIEW.md, the lenses of the work item's track that its ``when`` rules let review this task,
     those they keep off (lens -> why) and those that review the whole item's change (F26). ``head`` is the commit
-    under review (HEAD when None), measured from ``--start`` for a ``code-lines`` rule."""
+    under review (HEAD when None), measured from ``--start`` for a ``code-lines`` rule. In the beside layout the
+    lines are counted in each target, from its recorded start, and ``head`` is ``<path>@<sha>, ...``."""
     track = track_for_id(work_dir.resolve().name)
-    root = find_project_root(work_dir)
+    paths = project_from_option(work_dir)
+    root = paths.records
     cfg = load_review_md(root / "REVIEW.md")
     lenses = cfg.tracks.get(track)
     if lenses is None:
@@ -221,13 +239,23 @@ def _task_lenses(
     rules = cfg.when.get(track, {})
     lines = None
     if any(rule.kind == "code-lines" for rule in rules.values()):
-        if args.start is None:
-            raise ValueError(
-                f"REVIEW.md runs a lens of the {track} track only above a number of lines of code: "
-                "pass --start <the commit the change starts from>"
-            )
         project = load_project_config(root / PROJECT_CONFIG)
-        lines = code_lines(root, args.start, head or "HEAD", [*project.generated, *cfg.ignore])
+        left_out = [*project.generated, *cfg.ignore]
+        if project.layout == "beside":
+            targets = read_targets(work_dir)
+            if not targets:
+                raise ValueError(f"{work_dir.name} has no targets to count lines in; run `sw-factory target start` first")
+            ends = parse_target_commits(head) if head else {}
+            lines = sum(
+                code_lines(target_folder(paths, t.path), t.start, ends.get(t.path, "HEAD"), left_out) for t in targets
+            )
+        else:
+            if args.start is None:
+                raise ValueError(
+                    f"REVIEW.md runs a lens of the {track} track only above a number of lines of code: "
+                    "pass --start <the commit the change starts from>"
+                )
+            lines = code_lines(root, args.start, head or "HEAD", left_out)
     run, off, whole = rule_lenses(lenses, rules, args.surface, args.last_task, lines)
     if not run:
         raise ValueError(f"no lens of the {track} track runs on this task ({', '.join(off)} are kept off by their rules)")
@@ -262,7 +290,7 @@ def _cmd_panel_combine(args: argparse.Namespace) -> int:
         return _print_problems([f"{work_dir} is not a folder"])
     try:
         cfg, lenses, off, _ = _task_lenses(args, work_dir, args.commit)
-        commit = args.commit if args.commit is not None else _head_commit(find_project_root(work_dir))
+        commit = args.commit if args.commit is not None else _reviewed_commit(work_dir)
         result = combine(work_dir, args.task, args.round, lenses, commit, cfg.nit_cap, fresh=args.fresh, not_run=off)
         path = write_panel_summary(work_dir, args.task, args.round, result)
     except ConfigError as err:
@@ -436,7 +464,8 @@ def _cmd_approve(args: argparse.Namespace) -> int:
 
 def _cmd_gate(args: argparse.Namespace) -> int:
     try:
-        root = project_from_option(args.project).records
+        paths = project_from_option(args.project)
+        root = paths.records
         cfg = load_project_config(root / PROJECT_CONFIG)
         item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
@@ -454,16 +483,11 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         if args.verified_by is not None and args.no_verify:
             return _print_problems(["--verified-by cites an earlier run; leave out --no-verify"])
         verified = (args.verified_by, args.verified_at) if args.verified_by is not None else None
-        report = run_gate(
-            root,
-            cfg,
-            item,
-            reviewed,
-            args.spot_check,
-            run_verify=not args.no_verify,
-            builds_approved=args.builds_approved,
-            verified=verified,
-        )
+        options = {"run_verify": not args.no_verify, "builds_approved": args.builds_approved, "verified": verified}
+        if cfg.layout == "beside":
+            report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
+        else:
+            report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
         path = write_gate_report(item.path, report)
     except ConfigError as err:
         return _print_problems(err.problems)

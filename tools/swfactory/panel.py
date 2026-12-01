@@ -47,7 +47,9 @@ __all__ = [
     "combine",
     "latest_passing_commit",
     "latest_reviewed_commit",
+    "format_target_commits",
     "lenses_to_run",
+    "parse_target_commits",
     "rule_lenses",
     "render_panel_summary",
     "review_path",
@@ -368,3 +370,20 @@ def latest_reviewed_commit(work_dir: Path, max_rounds: int) -> str | None:
         if best is None or key > best:
             best, commit = key, sha
     return commit
+
+
+def format_target_commits(heads: dict[str, str]) -> str:
+    """The ``Commit:`` value of a beside-layout summary: ``<path>@<sha>`` per target, in the order given."""
+    return ", ".join(f"{path}@{sha}" for path, sha in heads.items())
+
+
+def parse_target_commits(value: str) -> dict[str, str]:
+    """The ``{path: sha}`` a ``format_target_commits`` value names. Raises ``ValueError`` for a value that does
+    not name a commit per target (a bare sha is the in-repo form)."""
+    commits: dict[str, str] = {}
+    for part in value.split(","):
+        path, at, sha = part.strip().rpartition("@")
+        if not (at and path and sha):
+            raise ValueError(f"expected one <path>@<sha> per target, comma separated, not {value!r}")
+        commits[path] = sha
+    return commits
