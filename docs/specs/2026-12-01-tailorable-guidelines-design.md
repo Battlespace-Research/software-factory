@@ -17,7 +17,7 @@ This change makes every rule a **default** that a project, or the owner in the m
 
 The first real use is the owner's work on the first project:
 - The product's code changes, and the product documentation that goes with them, are checked into the product as normal work.
-- Nothing factory-specific is checked into the product: no `sw-factory.yaml`, `REVIEW.md`, `sw-factory/` folder, work items, reviews, approvals, factory section in `AGENTS.md`/`CLAUDE.md`, `.gitignore` line or `Factory-*` commit trailers.
+- Nothing that belongs to the factory is checked into the product: no `sw-factory.yaml`, `REVIEW.md`, `sw-factory/` folder, work items, reviews, approvals, factory section in `AGENTS.md`/`CLAUDE.md`, `.gitignore` line or `Factory-*` commit trailers.
 - The factory is used only when the owner asks for it on a task.
 
 ## 2. What this supersedes
