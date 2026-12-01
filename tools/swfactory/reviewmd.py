@@ -65,6 +65,7 @@ class ReviewConfig:
     ignore: list[str]
     always_flag: list[str]
     when: dict[str, dict[str, LensRule]] = field(default_factory=dict)  # track -> lens -> when it runs (F26)
+    warnings: list[str] = field(default_factory=list)  # departures from the defaults that do not stop the file loading
 
 
 def parse_rule(text: object) -> LensRule | None:
@@ -131,6 +132,7 @@ def load_review_md(path: Path) -> ReviewConfig:
         raise ConfigError([f"{file}: the front matter must be a mapping of settings"])
 
     problems: list[str] = []
+    warnings: list[str] = []
     for key in data:
         if key not in _FRONT_MATTER_KEYS:
             problems.append(f"{file}: unknown key {key!r} (expected {', '.join(_FRONT_MATTER_KEYS)})")
@@ -147,7 +149,7 @@ def load_review_md(path: Path) -> ReviewConfig:
             problems.append(f"{file}: '## Lens: {name}' is not listed in lenses")
 
     tracks = _check_tracks(file, data.get("tracks"), names, problems)
-    when = _check_when(file, data.get("when"), tracks, problems)
+    when = _check_when(file, data.get("when"), tracks, problems, warnings)
 
     nit_cap = data.get("nit_cap")
     if nit_cap is None:
@@ -173,6 +175,7 @@ def load_review_md(path: Path) -> ReviewConfig:
         ignore=lists["ignore"],
         always_flag=lists["always_flag"],
         when=when,
+        warnings=warnings,
     )
 
 
@@ -219,7 +222,7 @@ def _check_tracks(file: str, raw: Any, names: list[str], problems: list[str]) ->
 
 
 def _check_when(
-    file: str, raw: Any, tracks: dict[str, list[str]], problems: list[str]
+    file: str, raw: Any, tracks: dict[str, list[str]], problems: list[str], warnings: list[str]
 ) -> dict[str, dict[str, LensRule]]:
     if raw is None:
         return {}
@@ -246,7 +249,7 @@ def _check_when(
             else:
                 when[track][lens] = rule
         if track in tracks and when[track] and len(when[track]) == len(tracks[track]):
-            problems.append(f"{file}: when: every lens of track '{track}' has a rule; at least one must run on every task")
+            warnings.append(f"{file}: when: every lens of track '{track}' has a rule; a task may run no lens at all")
     return when
 
 

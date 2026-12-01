@@ -97,7 +97,7 @@ def test_sw_factory_yaml_writes_every_default_explicitly(repo):
     assert data["hard_stops"] == DEFAULT_HARD_STOPS
     assert data["roles"] == {} and data["github_mirror"] is False
     assert data["merge"] == {"size_cap": 1000, "generated": []}
-    assert data["review"] == {"max_rounds": 5}
+    assert data["review"] == {"max_rounds": 5, "sandbox_check": True}
     assert data["work_branch"] is None and data["builds"] == "allow" and data["mode"] == "review"
     assert "#" in text  # every key is explained by a comment
     cfg = load_project_config(repo / "sw-factory.yaml")
@@ -137,9 +137,6 @@ def test_values_with_backticks_get_a_safe_code_span(repo):
 
 def test_invalid_answers_raise_and_write_nothing(repo):
     for bad in (
-        {"branching": "single"},  # work_branch is required
-        {"branching": "single", "work_branch": "main"},  # and must not be the base branch
-        {"approvers": []},
         {"mode": "turbo"},
         {"verify_full": "  "},
         {"project": ""},
@@ -151,8 +148,8 @@ def test_invalid_answers_raise_and_write_nothing(repo):
 
 def test_setup_error_lists_every_problem(repo):
     with pytest.raises(SetupError) as raised:
-        setup_project(repo, make_answers(mode="turbo", branching="single"))
-    assert "mode" in str(raised.value) and "work_branch" in str(raised.value)
+        setup_project(repo, make_answers(mode="turbo", builds="never"))
+    assert "mode" in str(raised.value) and "builds" in str(raised.value)
 
 
 def test_a_missing_template_raises_before_anything_is_written(repo, tmp_path, monkeypatch):
@@ -693,9 +690,9 @@ def test_cli_setup_second_run_exits_2_and_says_why(repo, monkeypatch, capsys):
 
 
 def test_cli_setup_invalid_answers_exit_2_and_write_nothing(repo, monkeypatch, capsys):
-    argv = ["--project", "demo", "--verify-quick", "q", "--verify-full", "f", "--approver", "o", "--branching", "single"]
+    argv = ["--project", "demo", "--verify-quick", "q", "--verify-full", "f", "--approver", "o", "--base", " "]
     assert run_cli(monkeypatch, repo, *argv) == 2
-    assert "work_branch" in capsys.readouterr().err
+    assert "base_branch" in capsys.readouterr().err
     assert tree(repo) == set()
 
 

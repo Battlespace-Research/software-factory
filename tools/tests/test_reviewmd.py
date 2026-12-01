@@ -225,7 +225,6 @@ def test_no_when_means_every_lens_on_every_task(tmp_path):
     ("when: {fix: {maintainability: surface}}\n", "which the track does not run"),
     ("when: {feature: {security: sometimes}}\n", "a rule is surface, last-task or code-lines>N"),
     ("when: {feature: {security: code-lines>}}\n", "a rule is surface"),
-    ("when: {fix: {correctness: surface, security: last-task}}\n", "at least one must run on every task"),
 ])
 def test_bad_when_rules_are_refused(tmp_path, when, expected):
     with pytest.raises(ConfigError) as err:
@@ -241,3 +240,14 @@ def test_vendor_mix_counts_only_the_lenses_that_run_on_every_task(tmp_path):
         "fix: {security: surface}", "fix: {security: surface}")
     problems = check_panel_vendor_mix(load_review_md(write(tmp_path / "REVIEW.md", only_same)), table)
     assert len(problems) == 1 and "track 'fix'" in problems[0] and "(maintainability)" in problems[0]
+
+
+def test_every_lens_with_a_rule_is_a_warning(tmp_path):
+    text = REVIEW_MD.replace("nit_cap: 4\n", "when:\n  fix: {correctness: surface, security: last-task}\nnit_cap: 4\n")
+    cfg = load_review_md(write(tmp_path / "REVIEW.md", text))
+    assert len(cfg.warnings) == 1 and "every lens of track 'fix' has a rule" in cfg.warnings[0]
+    assert set(cfg.when["fix"]) == {"correctness", "security"}
+
+
+def test_a_review_md_without_departures_has_no_warnings(tmp_path):
+    assert load_review_md(write(tmp_path / "REVIEW.md", WITH_WHEN)).warnings == []

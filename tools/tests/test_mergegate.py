@@ -936,9 +936,9 @@ def test_cli_gate_without_a_project_exits_2(tmp_path, monkeypatch, capsys):
 
 
 def test_cli_gate_with_a_broken_sw_factory_yaml_exits_2(opened, capsys):
-    (opened.repo / "sw-factory.yaml").write_text("project: demo\n", encoding="utf-8")
+    (opened.repo / "sw-factory.yaml").write_text("project: demo\nversion: 2\n", encoding="utf-8")
     assert cli.main(["gate", "FEA-1", "--spot-check", SPOT]) == 2
-    assert "approvers" in capsys.readouterr().err
+    assert "version" in capsys.readouterr().err
 
 
 def test_cli_gate_requires_a_spot_check(opened):
@@ -1111,3 +1111,10 @@ def test_cli_gate_cites_an_earlier_run(opened, capsys):
     reconfigure(opened, verify_full=py("raise SystemExit(1)"))  # sw-factory.yaml is configuration, not a document
     assert cli.main(["gate", "FEA-1", "--spot-check", SPOT, "--verified-by", str(report), "--verified-at", tested]) == 1
     assert "not only documents changed" in (opened.item.path / "merge-gate.md").read_text(encoding="utf-8")
+
+
+def test_gate_verify_full_unset_fails_the_check(work, gate_cfg):
+    unset = dataclasses.replace(gate_cfg, verify_full=None)
+    result = check(gate(work, unset), "verify-full")
+    assert not result.ok and "no full verify command is set" in result.detail
+    assert check(gate(work, unset, run_verify=False), "verify-full").detail == "skipped"

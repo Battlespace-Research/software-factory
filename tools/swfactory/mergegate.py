@@ -432,6 +432,8 @@ def _verify_full(
         return True, "skipped"
     if cfg.builds == "ask" and not builds_approved:
         return False, "ask the owner before the full build"
+    if cfg.verify_full is None:
+        return False, "no full verify command is set"
     try:
         done = subprocess.run(cfg.verify_full, shell=True, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True)
     except OSError as err:

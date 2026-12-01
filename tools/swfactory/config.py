@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import copy
 import os
-from dataclasses import dataclass
+import posixpath
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,11 +23,18 @@ BINDING_VENDORS = ("claude", "openai")
 BRANCHING = ("per-item", "single")
 MODES = ("review", "auto")
 BUILDS = ("allow", "ask")
+# Where a project keeps its records: in the product repo, or in a separate repo beside it (the product repos are then
+# "targets" the records home points at).
+LAYOUTS = ("in-repo", "beside")
 
 # A project's factory settings, at its root; the file's presence marks the project as set up.
 PROJECT_CONFIG = "sw-factory.yaml"
 # The factory's folder in a project: work items, the test baseline, lessons and the dashboard.
 PROJECT_FOLDER = "sw-factory"
+# The records folder of a project in the ``beside`` layout.
+RECORDS_FOLDER = ".sw-factory"
+# What a per-item work branch name starts with unless the project says otherwise.
+DEFAULT_BRANCH_PREFIX = "sw-factory/"
 
 DEFAULT_HARD_STOPS = [
     "main-branch",
@@ -347,6 +355,22 @@ def load_skills_registry(path: Path) -> dict[str, list[SkillReq]]:
 # --------------------------------------------------------------------------- project config
 
 @dataclass
+class TargetConfig:
+    """Settings of one product repo (a ``targets:`` entry, keyed by its normalized path); None means "not set"."""
+
+    base_branch: str | None = None
+    verify_quick: str | None = None
+    verify_full: str | None = None
+    builds: str | None = None
+    design_notes: str | None = None
+
+
+def normalize_target_path(path: str) -> str:
+    """A target path as posix, relative, without a ``./`` prefix or a trailing ``/``; ``"."`` for the root."""
+    return posixpath.normpath(path.strip().replace("\\", "/"))
+
+
+@dataclass
 class ProjectConfig:
     """A project's ``sw-factory.yaml`` with every default filled in."""
 
@@ -356,8 +380,8 @@ class ProjectConfig:
     work_branch: str | None
     mode: str
     approvers: list[str]
-    verify_quick: str
-    verify_full: str
+    verify_quick: str | None
+    verify_full: str | None
     builds: str
     size_cap: int
     generated: list[str]
@@ -365,6 +389,64 @@ class ProjectConfig:
     hard_stops: list[str]
     role_overrides: dict
     github_mirror: bool
+    layout: str = "in-repo"
+    product_root: str = ".."
+    branch_prefix: str = DEFAULT_BRANCH_PREFIX
+    targets: dict[str, TargetConfig] = field(default_factory=dict)
+    sandbox_check: bool = True
+    warnings: list[str] = field(default_factory=list)  # departures from the factory's defaults; never refuse
+
+
+def _build_targets(file: str, raw: Any, problems: list[str]) -> dict[str, TargetConfig]:
+    """The ``targets:`` mapping: normalized path -> settings. Unknown keys inside a target are ignored."""
+    if not isinstance(raw, dict):
+        problems.append(f"{file}: targets must be a mapping of a product repo's path to its settings")
+        return {}
+    targets: dict[str, TargetConfig] = {}
+    for key, value in raw.items():
+        if not _is_str(key):
+            problems.append(f"{file}: targets: path {key!r} must be a non-empty string")
+            continue
+        path = normalize_target_path(key)
+        where = f"{file}: targets.{path}"
+        if posixpath.isabs(path) or path == ".." or path.startswith("../") or ":" in path:
+            problems.append(f"{where}: the path must be relative and inside the product root")
+            continue
+        if path in targets:
+            problems.append(f"{where}: listed twice")
+            continue
+        if value is None:
+            value = {}
+        if not isinstance(value, dict):
+            problems.append(f"{where} must be a mapping of settings")
+            continue
+        target = TargetConfig()
+        for name in ("base_branch", "design_notes"):
+            if value.get(name) is not None:
+                if _is_str(value[name]):
+                    setattr(target, name, value[name])
+                else:
+                    problems.append(f"{where}: {name} must be a non-empty string")
+        verify = value.get("verify")
+        if verify is not None and not isinstance(verify, dict):
+            problems.append(f"{where}: verify must be a mapping with quick and full")
+            verify = {}
+        for step in ("quick", "full"):
+            command = (verify or {}).get(step)
+            if command is None:
+                continue
+            if _is_str(command):
+                setattr(target, f"verify_{step}", command)
+            else:
+                problems.append(f"{where}: verify.{step} must be a non-empty string")
+        builds = value.get("builds")
+        if builds is not None:
+            if isinstance(builds, str) and builds in BUILDS:
+                target.builds = builds
+            else:
+                problems.append(f"{where}: builds {builds!r} is not one of {', '.join(BUILDS)}")
+        targets[path] = target
+    return targets
 
 
 def load_project_config(path: Path) -> ProjectConfig:
@@ -380,6 +462,7 @@ def load_project_config(path: Path) -> ProjectConfig:
         raise ConfigError([f"{file}: expected a mapping of settings at the top level"])
 
     problems: list[str] = []
+    warnings: list[str] = []
 
     def get(source: dict, key: str, default: Any) -> Any:
         value = source.get(key)
@@ -414,24 +497,30 @@ def load_project_config(path: Path) -> ProjectConfig:
     if work_branch is not None:
         require_str("work_branch", work_branch)
     elif branching == "single":
-        problems.append(f"{file}: work_branch is required when branching is 'single'")
+        warnings.append(f"{file}: work_branch is not set although branching is 'single': name the branch the work goes on")
     if branching == "single" and work_branch is not None and work_branch == base_branch:
-        # The factory never pushes to or merges into the base branch, and the merge gate compares the work with it.
-        problems.append(
-            f"{file}: work_branch must not be the base_branch ('{base_branch}') when branching is 'single': "
-            "name a separate branch, which the owner merges"
+        # The factory's default is never to push to or merge into the base branch; the project departs from it.
+        warnings.append(
+            f"{file}: work_branch is the base_branch ('{base_branch}') although branching is 'single': "
+            "the factory's default is a separate branch, which the owner merges"
         )
 
     mode = get(data, "mode", "review")
     _expect_choice(file, "mode", mode, MODES, problems)
 
     approvers = data.get("approvers")
-    if not _is_str_list(approvers) or not approvers:
-        problems.append(f"{file}: approvers is required (a non-empty list of names)")
+    if approvers is None or approvers == []:
+        warnings.append(f"{file}: approvers is not set: no one can approve a checkpoint in chat until it lists a name")
+        approvers = []
+    elif not _is_str_list(approvers):
+        problems.append(f"{file}: approvers must be a list of names")
 
     verify = section("verify")
-    require_str("verify.quick", verify.get("quick"), required=True)
-    require_str("verify.full", verify.get("full"), required=True)
+    for step in ("quick", "full"):
+        if verify.get(step) is None:
+            warnings.append(f"{file}: verify.{step} is not set: the factory has no {step} verify command to run")
+        else:
+            require_str(f"verify.{step}", verify.get(step))
 
     builds = get(data, "builds", "allow")
     _expect_choice(file, "builds", builds, BUILDS, problems)
@@ -461,6 +550,18 @@ def load_project_config(path: Path) -> ProjectConfig:
     if not isinstance(github_mirror, bool):
         problems.append(f"{file}: github_mirror must be true or false")
 
+    layout = get(data, "layout", "in-repo")
+    _expect_choice(file, "layout", layout, LAYOUTS, problems)
+    product_root = get(data, "product_root", "..")
+    require_str("product_root", product_root)
+    branch_prefix = get(data, "branch_prefix", DEFAULT_BRANCH_PREFIX)
+    if not _is_str(branch_prefix) or not branch_prefix.endswith("/"):
+        problems.append(f"{file}: branch_prefix must be a non-empty string ending in '/'")
+    sandbox_check = get(review, "sandbox_check", True)
+    if not isinstance(sandbox_check, bool):
+        problems.append(f"{file}: review.sandbox_check must be true or false")
+    targets = _build_targets(file, get(data, "targets", {}), problems)
+
     if problems:
         raise ConfigError(problems)
     return ProjectConfig(
@@ -470,8 +571,8 @@ def load_project_config(path: Path) -> ProjectConfig:
         work_branch=work_branch,
         mode=mode,
         approvers=list(approvers),
-        verify_quick=verify["quick"],
-        verify_full=verify["full"],
+        verify_quick=verify.get("quick"),
+        verify_full=verify.get("full"),
         builds=builds,
         size_cap=size_cap,
         generated=list(generated),
@@ -479,42 +580,63 @@ def load_project_config(path: Path) -> ProjectConfig:
         hard_stops=list(hard_stops),
         role_overrides=dict(role_overrides),
         github_mirror=github_mirror,
+        layout=layout,
+        product_root=product_root,
+        branch_prefix=branch_prefix,
+        targets=targets,
+        sandbox_check=sandbox_check,
+        warnings=warnings,
     )
 
 
 # --------------------------------------------------------------------------- whole-config check
 
-def _check_review_md(path: Path, table: RoleTable | None) -> list[str]:
-    """Problems with the ``REVIEW.md`` at ``path`` (none when there is no such file).
+@dataclass
+class ConfigCheck:
+    """What ``check_config_report`` found: ``errors`` fail the check, ``warnings`` only report a departure."""
 
-    A file that does not load is reported as such. One that loads is checked against ``table`` (the role table
-    with the project's overrides) for a review panel that never runs on the other vendor; that check is skipped
-    when there is no ``table`` to judge by.
+    errors: list[str]
+    warnings: list[str]
+
+
+def _check_review_md(path: Path, table: RoleTable | None) -> ConfigCheck:
+    """What is wrong with the ``REVIEW.md`` at ``path`` (nothing when there is no such file).
+
+    A file that does not load is an error. One that loads is checked against ``table`` (the role table with the
+    project's overrides) for a review panel that never runs on the other vendor, which is a warning, as are the
+    file's own warnings; the panel check is skipped when there is no ``table`` to judge by.
     """
     # Imported here: reviewmd itself imports this module.
     from swfactory.reviewmd import check_panel_vendor_mix, load_review_md
 
     if not path.is_file():
-        return []
+        return ConfigCheck([], [])
     try:
         review = load_review_md(path)
     except ConfigError as err:
-        return err.problems
-    if table is None:
-        return []
-    return [f"{path.name}: {problem}" for problem in check_panel_vendor_mix(review, table)]
+        return ConfigCheck(list(err.problems), [])
+    warnings = list(review.warnings)
+    if table is not None:
+        warnings.extend(f"{path.name}: {problem}" for problem in check_panel_vendor_mix(review, table))
+    return ConfigCheck([], warnings)
 
 
 def check_config(project: Path | None = None) -> list[str]:
+    """The errors of ``check_config_report``: every problem found, empty when all is well; never raises."""
+    return check_config_report(project).errors
+
+
+def check_config_report(project: Path | None = None) -> ConfigCheck:
     """Validate the factory's own config, and a project's ``sw-factory.yaml`` when given.
 
     ``project`` is a project folder or a ``sw-factory.yaml`` path. When a ``REVIEW.md`` sits next to the
     ``sw-factory.yaml`` it is checked too: that it loads, and that every track has a lens on the other vendor
-    (judged with the project's role overrides, so only when its ``sw-factory.yaml`` is valid). Returns every
-    problem found (empty when all is well); never raises ``ConfigError``.
+    (judged with the project's role overrides, so only when its ``sw-factory.yaml`` is valid). Errors are what
+    stops the factory working; warnings are departures from its defaults. Never raises ``ConfigError``.
     """
     home = factory_home()
     problems: list[str] = []
+    warnings: list[str] = []
 
     overrides: dict | None = None
     sw_factory_yaml: Path | None = None
@@ -523,7 +645,9 @@ def check_config(project: Path | None = None) -> list[str]:
         project = Path(project)
         sw_factory_yaml = project / PROJECT_CONFIG if project.is_dir() else project
         try:
-            overrides = load_project_config(sw_factory_yaml).role_overrides
+            loaded = load_project_config(sw_factory_yaml)
+            overrides = loaded.role_overrides
+            warnings.extend(loaded.warnings)
             project_loaded = True
         except ConfigError as err:
             problems.extend(err.problems)
@@ -546,5 +670,7 @@ def check_config(project: Path | None = None) -> list[str]:
                 problems.append(f"skills.yaml: role '{role}' is not in roles.yaml")
 
     if sw_factory_yaml is not None:
-        problems.extend(_check_review_md(sw_factory_yaml.parent / "REVIEW.md", table if project_loaded else None))
-    return problems
+        review = _check_review_md(sw_factory_yaml.parent / "REVIEW.md", table if project_loaded else None)
+        problems.extend(review.errors)
+        warnings.extend(review.warnings)
+    return ConfigCheck(problems, warnings)

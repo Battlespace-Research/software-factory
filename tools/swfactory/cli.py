@@ -28,7 +28,7 @@ from swfactory.config import (
     PROJECT_CONFIG,
     ConfigError,
     RoleTable,
-    check_config,
+    check_config_report,
     factory_home,
     load_project_config,
     load_role_table,
@@ -98,9 +98,11 @@ def sigterm_as_system_exit() -> Iterator[None]:
 
 
 def _cmd_config_check(args: argparse.Namespace) -> int:
-    problems = check_config(args.project)
-    if problems:
-        for problem in problems:
+    report = check_config_report(args.project)
+    for warning in report.warnings:
+        print(f"warning: {warning}")
+    if report.errors:
+        for problem in report.errors:
             print(problem)
         return 1
     print("config ok")

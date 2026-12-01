@@ -12,13 +12,16 @@ from swfactory import __version__, cli
 from swfactory.config import (
     DEFAULT_HARD_STOPS,
     Binding,
+    ConfigCheck,
     ConfigError,
     SkillReq,
     check_config,
+    check_config_report,
     factory_home,
     load_project_config,
     load_role_table,
     load_skills_registry,
+    normalize_target_path,
 )
 
 # --------------------------------------------------------------------------- helpers
@@ -415,20 +418,21 @@ def test_project_config_rejects_bad_mode_and_single_without_branch(tmp_path):
     p = write_project(tmp_path, mode="turbo", branching="single")
     with pytest.raises(ConfigError) as e:
         load_project_config(p)
-    problems = e.value.problems
-    assert len(problems) == 2
-    assert any("mode" in x and "turbo" in x for x in problems)
-    assert any("work_branch" in x and "single" in x for x in problems)
+    assert len(e.value.problems) == 1 and "mode" in e.value.problems[0] and "turbo" in e.value.problems[0]
+
+
+def test_single_without_work_branch_is_a_warning(tmp_path):
+    c = load_project_config(write_project(tmp_path, branching="single"))
+    assert c.work_branch is None
+    assert len(c.warnings) == 1 and "work_branch" in c.warnings[0] and "single" in c.warnings[0]
 
 
 @pytest.mark.parametrize("base", [None, "develop"])  # None: base_branch left to its default, main
-def test_project_config_rejects_single_branching_on_the_base_branch(tmp_path, base):
-    p = write_project(tmp_path, base_branch=base, branching="single", work_branch=base or "main")
-    with pytest.raises(ConfigError) as e:
-        load_project_config(p)
-    problems = e.value.problems
-    assert len(problems) == 1
-    assert "work_branch" in problems[0] and "base_branch" in problems[0] and (base or "main") in problems[0]
+def test_single_on_the_base_branch_is_a_warning(tmp_path, base):
+    c = load_project_config(write_project(tmp_path, base_branch=base, branching="single", work_branch=base or "main"))
+    assert c.work_branch == (base or "main")
+    assert len(c.warnings) == 1
+    assert "work_branch" in c.warnings[0] and "base_branch" in c.warnings[0] and (base or "main") in c.warnings[0]
 
 
 def test_project_config_per_item_ignores_a_work_branch_equal_to_the_base(tmp_path):
@@ -440,16 +444,35 @@ def test_project_config_missing_required_keys_all_reported(tmp_path):
     p = write_yaml(tmp_path / "sw-factory.yaml", {"version": 1})
     with pytest.raises(ConfigError) as e:
         load_project_config(p)
-    problems = e.value.problems
-    assert len(problems) == 4
-    for key in ("project", "approvers", "verify.quick", "verify.full"):
-        assert any(key in x for x in problems), (key, problems)
+    assert len(e.value.problems) == 1 and "project" in e.value.problems[0]
 
 
-def test_project_config_empty_approvers_rejected(tmp_path):
-    with pytest.raises(ConfigError) as e:
-        load_project_config(write_project(tmp_path, approvers=[]))
-    assert any("approvers" in x for x in e.value.problems)
+def test_missing_approvers_is_a_warning(tmp_path):
+    cfg = load_project_config(write_project(tmp_path, approvers=None))
+    assert cfg.approvers == [] and any("approvers" in w for w in cfg.warnings)
+
+
+def test_empty_approvers_is_a_warning(tmp_path):
+    cfg = load_project_config(write_project(tmp_path, approvers=[]))
+    assert cfg.approvers == [] and any("approvers" in w for w in cfg.warnings)
+
+
+@pytest.mark.parametrize("step", ["quick", "full"])
+def test_missing_verify_is_a_warning(tmp_path, step):
+    other = "full" if step == "quick" else "quick"
+    cfg = load_project_config(write_project(tmp_path, verify={other: "run it"}))
+    assert getattr(cfg, f"verify_{step}") is None and getattr(cfg, f"verify_{other}") == "run it"
+    assert len(cfg.warnings) == 1 and f"verify.{step}" in cfg.warnings[0]
+
+
+def test_no_verify_section_warns_for_both_commands(tmp_path):
+    cfg = load_project_config(write_project(tmp_path, verify=None))
+    assert (cfg.verify_quick, cfg.verify_full) == (None, None)
+    assert any("verify.quick" in w for w in cfg.warnings) and any("verify.full" in w for w in cfg.warnings)
+
+
+def test_a_complete_project_has_no_warnings(tmp_path):
+    assert load_project_config(write_project(tmp_path)).warnings == []
 
 
 @pytest.mark.parametrize("overrides, word", [
@@ -466,6 +489,19 @@ def test_project_config_empty_approvers_rejected(tmp_path):
     ({"roles": ["tester"]}, "roles"),
     ({"github_mirror": "yes"}, "github_mirror"),
     ({"approvers": "owner"}, "approvers"),
+    ({"layout": "nested"}, "layout"),
+    ({"branch_prefix": "factory"}, "branch_prefix"),
+    ({"branch_prefix": ""}, "branch_prefix"),
+    ({"product_root": ""}, "product_root"),
+    ({"review": {"sandbox_check": "no"}}, "sandbox_check"),
+    ({"targets": ["plugins/radio"]}, "targets"),
+    ({"targets": {"plugins/radio": "ask"}}, "targets.plugins/radio"),
+    ({"targets": {"plugins/radio": {"builds": "maybe"}}}, "targets.plugins/radio: builds"),
+    ({"targets": {"plugins/radio": {"verify": {"quick": 3}}}}, "verify.quick"),
+    ({"targets": {"plugins/radio": {"verify": "q"}}}, "verify"),
+    ({"targets": {"plugins/radio": {"base_branch": ""}}}, "base_branch"),
+    ({"targets": {"../outside": {}}}, "targets.../outside"),
+    ({"targets": {"plugins/radio": {}, "plugins\\radio/": {}}}, "listed twice"),
     ({"verify": {"quick": "", "full": "pytest"}}, "verify.quick"),
 ])
 def test_project_config_rejects_bad_values(tmp_path, overrides, word):
@@ -561,19 +597,20 @@ def test_check_config_reports_review_md_load_problems(tmp_path):
     assert len(problems) == 1 and "REVIEW.md" in problems[0] and "front matter" in problems[0]
 
 
-def test_check_config_reports_a_track_with_no_other_vendor_lens(tmp_path):
+def test_check_config_warns_about_a_track_with_no_other_vendor_lens(tmp_path):
     write_project(tmp_path)
     write_review_md(tmp_path, {**PANEL_TRACKS, "fix": ["maintainability"], "feature": ["spec"]})
-    problems = check_config(tmp_path)
-    assert len(problems) == 2
-    assert all(p.startswith("REVIEW.md: track ") and "other vendor" in p for p in problems)
-    assert any("'fix'" in p for p in problems) and any("'feature'" in p for p in problems)
+    assert check_config(tmp_path) == []
+    warnings = check_config_report(tmp_path).warnings
+    assert len(warnings) == 2
+    assert all(p.startswith("REVIEW.md: track ") and "other vendor" in p for p in warnings)
+    assert any("'fix'" in p for p in warnings) and any("'feature'" in p for p in warnings)
 
 
 def test_check_config_panel_check_uses_the_projects_role_overrides(tmp_path):
     write_project(tmp_path, roles={"lens-maintainability": {"vendor": "other"}})
     write_review_md(tmp_path, {**PANEL_TRACKS, "fix": ["maintainability"]})
-    assert check_config(tmp_path) == []
+    assert check_config_report(tmp_path) == ConfigCheck([], [])
 
 
 def test_check_config_review_md_is_found_next_to_the_sw_factory_yaml_only(tmp_path):
@@ -587,8 +624,9 @@ def test_check_config_review_md_is_found_next_to_the_sw_factory_yaml_only(tmp_pa
 def test_check_config_skips_the_panel_check_when_the_sw_factory_yaml_is_invalid(tmp_path):
     write_project(tmp_path, mode="turbo")
     write_review_md(tmp_path, {**PANEL_TRACKS, "fix": ["maintainability"]})
-    problems = check_config(tmp_path)
-    assert len(problems) == 1 and "mode" in problems[0]
+    report = check_config_report(tmp_path)
+    assert len(report.errors) == 1 and "mode" in report.errors[0]
+    assert report.warnings == []  # the vendor-mix warning needs a valid sw-factory.yaml to be judged
 
 
 def test_check_config_reports_review_md_load_problems_even_when_the_sw_factory_yaml_is_invalid(tmp_path):
@@ -618,7 +656,7 @@ def test_check_config_collects_problems_from_every_file(monkeypatch, tmp_path):
     project.mkdir()
     write_yaml(project / "sw-factory.yaml", {"version": 1})
     problems = check_config(project)
-    assert len(problems) >= 6
+    assert len(problems) >= 3
     for fragment in ("project", "roles.yaml", "skills.yaml"):
         assert any(fragment in p for p in problems), (fragment, problems)
 
@@ -654,11 +692,11 @@ def test_cli_config_check_ok(capsys):
 
 
 def test_cli_config_check_project_problems_one_per_line(tmp_path, capsys):
-    write_project(tmp_path, mode="turbo", branching="single")
+    write_project(tmp_path, mode="turbo", branching="tree", builds="never")
     assert cli.main(["config", "check", "--project", str(tmp_path)]) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 2
-    assert any("mode" in x for x in lines) and any("work_branch" in x for x in lines)
+    assert len(lines) == 3
+    assert any("mode" in x for x in lines) and any("branching" in x for x in lines) and any("builds" in x for x in lines)
 
 
 def test_cli_config_check_project_ok(tmp_path, capsys):
@@ -670,9 +708,10 @@ def test_cli_config_check_project_ok(tmp_path, capsys):
 def test_cli_config_check_reports_review_md_problems_one_per_line(tmp_path, capsys):
     write_project(tmp_path)
     write_review_md(tmp_path, {**PANEL_TRACKS, "fix": ["maintainability"], "feature": ["spec"]})
-    assert cli.main(["config", "check", "--project", str(tmp_path)]) == 1
+    assert cli.main(["config", "check", "--project", str(tmp_path)]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 2 and all(x.startswith("REVIEW.md: ") and "other vendor" in x for x in lines)
+    assert lines[-1] == "config ok" and len(lines) == 3
+    assert all(x.startswith("warning: REVIEW.md: ") and "other vendor" in x for x in lines[:-1])
     assert any("track 'fix'" in x for x in lines) and any("track 'feature'" in x for x in lines)
 
 
@@ -694,3 +733,85 @@ def test_cli_config_check_project_with_review_md_ok(tmp_path, capsys):
 def test_python_dash_m_runs_the_cli():
     done = subprocess.run([sys.executable, "-m", "swfactory", "--version"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.strip() == "0.5.0"
+
+
+# --------------------------------------------------------------------------- layouts, targets and warnings
+
+def test_beside_layout_with_targets_loads(tmp_path):
+    cfg = load_project_config(write_project(
+        tmp_path,
+        layout="beside",
+        targets={"plugins\\radio": {"verify": {"quick": "q1"}, "builds": "ask"}},
+    ))
+    assert cfg.layout == "beside" and cfg.product_root == ".."
+    assert cfg.targets["plugins/radio"].verify_quick == "q1" and cfg.targets["plugins/radio"].builds == "ask"
+    assert cfg.targets["plugins/radio"].verify_full is None and cfg.targets["plugins/radio"].base_branch is None
+
+
+def test_layout_targets_and_prefix_default(tmp_path):
+    cfg = load_project_config(write_project(tmp_path))
+    assert (cfg.layout, cfg.product_root, cfg.branch_prefix) == ("in-repo", "..", "sw-factory/")
+    assert cfg.targets == {} and cfg.sandbox_check is True
+
+
+def test_a_target_reads_every_key_and_ignores_unknown_ones(tmp_path):
+    cfg = load_project_config(write_project(tmp_path, targets={"ui": {
+        "base_branch": "develop", "verify": {"quick": "q", "full": "f"}, "builds": "allow",
+        "design_notes": "notes.md", "colour": "red"}, "lib/shared": None}))
+    ui = cfg.targets["ui"]
+    assert (ui.base_branch, ui.verify_quick, ui.verify_full, ui.builds, ui.design_notes) == (
+        "develop", "q", "f", "allow", "notes.md")
+    assert cfg.targets["lib/shared"].base_branch is None
+
+
+@pytest.mark.parametrize("raw", ["plugins\\radio", "./plugins/radio/", "plugins/radio"])
+def test_target_paths_normalize(raw):
+    assert normalize_target_path(raw) == "plugins/radio"
+
+
+def test_root_target_is_dot():
+    assert normalize_target_path("./") == "."
+    assert normalize_target_path(".") == "."
+
+
+def test_unknown_layout_is_an_error(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_project_config(write_project(tmp_path, layout="nested"))
+    assert any("layout" in p and "nested" in p for p in e.value.problems)
+
+
+def test_target_builds_outside_choices_is_an_error(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_project_config(write_project(tmp_path, targets={"plugins/radio": {"builds": "maybe"}}))
+    assert any("targets.plugins/radio" in p and "builds" in p for p in e.value.problems)
+
+
+def test_branch_prefix_can_be_set(tmp_path):
+    assert load_project_config(write_project(tmp_path, branch_prefix="work/")).branch_prefix == "work/"
+
+
+def test_sandbox_check_defaults_on_and_can_be_off(tmp_path):
+    assert load_project_config(write_project(tmp_path)).sandbox_check is True
+    assert load_project_config(write_project(tmp_path, review={"sandbox_check": False})).sandbox_check is False
+
+
+def test_config_check_prints_warnings_and_exits_0(tmp_path, capsys):
+    write_project(tmp_path, approvers=None)
+    assert cli.main(["config", "check", "--project", str(tmp_path)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("warning: ") and "approvers" in lines[0]
+    assert lines[-1] == "config ok"
+
+
+def test_config_check_exits_1_on_errors(tmp_path, capsys):
+    write_project(tmp_path, version=2)
+    assert cli.main(["config", "check", "--project", str(tmp_path)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert any("version" in x for x in lines)
+    assert "config ok" not in lines
+
+
+def test_check_config_report_separates_errors_from_warnings(tmp_path):
+    write_project(tmp_path, verify=None)
+    report = check_config_report(tmp_path)
+    assert report.errors == [] and len(report.warnings) == 2

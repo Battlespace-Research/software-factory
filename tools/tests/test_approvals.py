@@ -488,9 +488,9 @@ def test_cli_approve_without_a_project(tmp_path, capsys, monkeypatch):
 
 
 def test_cli_approve_with_an_invalid_sw_factory_yaml(project, capsys):
-    (project / "sw-factory.yaml").write_text("project: demo\n", encoding="utf-8", newline="\n")
+    (project / "sw-factory.yaml").write_text("project: demo\nversion: 2\n", encoding="utf-8", newline="\n")
     code, out, err = run_cli(capsys, "approve", "FIX-3", "spec", *approve_args())
-    assert code == 2 and out == "" and "approvers" in err
+    assert code == 2 and out == "" and "version" in err
 
 
 @pytest.mark.parametrize("missing", ["--rev", "--quote", "--approver", "--commit"])

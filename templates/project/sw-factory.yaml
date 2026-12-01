@@ -5,6 +5,17 @@ version: 1
 # The project's name, as shown in reports.
 project: {{project}}
 
+# Where the records live.
+#   in-repo: in this repo, in the sw-factory/ folder.
+#   beside:  in a separate git repo beside the product repo(s), in .sw-factory/.
+layout: {{layout}}
+
+# Where the product repo(s) are, relative to this folder; used only with layout: beside.
+product_root: ".."
+
+# What the name of a work branch starts with.
+branch_prefix: "sw-factory/"
+
 # The branch finished work merges into.
 base_branch: {{base_branch}}
 
@@ -37,6 +48,9 @@ verify:
 # ask:   the factory asks the owner before each full run (for a project whose rules restrict builds).
 builds: {{builds}}
 
+# Per-repo settings (path -> base_branch, verify: {quick, full}, builds, design_notes) that override the ones above.
+targets: {}
+
 merge:
   # The most changed lines one merge may carry, not counting generated files. Over it, the work is split.
   # Measured against the base with per-item branching; with single branching, over this item's own commits.
@@ -50,6 +64,8 @@ review:
   # each unresolved blocker or major becomes a Fix follow-up, and the task carries on to its tester. A project that
   # wants a stop there instead adds third-failed-round to hard_stops.
   max_rounds: 5
+  # Check that a reviewer's sandbox can run what it needs before a review round; false skips the check.
+  sandbox_check: true
 
 # Situations where the factory halts and asks the owner, in both modes. Remove an id only on purpose.
 hard_stops:

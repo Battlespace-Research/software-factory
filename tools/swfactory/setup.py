@@ -103,6 +103,7 @@ def _render_sw_factory_yaml(answers: SetupAnswers) -> str:
     work_branch = answers.work_branch if answers.branching == "single" else None
     text = _fill(_template(PROJECT_CONFIG), {
         "project": _quote(answers.project),
+        "layout": _quote("in-repo"),
         "base_branch": _quote(answers.base_branch),
         "branching": _quote(answers.branching),
         "work_branch": "null" if work_branch is None else _quote(work_branch),
