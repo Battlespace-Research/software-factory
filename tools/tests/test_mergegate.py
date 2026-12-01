@@ -1347,12 +1347,23 @@ def test_gate_beside_a_detached_target_fails_reviewed_commit_with_the_fix(beside
     assert check(report, "reviewed-commit .").ok
 
 
-def test_gate_beside_a_target_on_another_branch_fails_reviewed_commit_with_the_fix(beside_project):
+def test_gate_beside_a_target_on_a_branch_of_no_item_fails_reviewed_commit_with_the_fix(beside_project):
+    reviewed = reviewed_value(beside_project)
+    run_git(beside_project.product, "switch", "-q", "-c", "topic")
+    result = check(gate_beside(beside_project, reviewed=reviewed), "reviewed-commit .")
+    assert not result.ok and "on topic, not on sw-factory/FEA-1-demo" in result.detail
+    assert "`sw-factory target check FEA-1 . --fix`" in result.detail
+
+
+def test_gate_beside_a_target_on_another_items_branch_says_to_ask_the_owner(beside_project):
+    """``--fix`` never moves a target off another item's branch, so the gate does not offer it."""
     reviewed = reviewed_value(beside_project)
     run_git(beside_project.product, "switch", "-q", "-c", "sw-factory/FEA-2-other")
     result = check(gate_beside(beside_project, reviewed=reviewed), "reviewed-commit .")
-    assert not result.ok and "on sw-factory/FEA-2-other, not on sw-factory/FEA-1-demo" in result.detail
-    assert "`sw-factory target check FEA-1 . --fix`" in result.detail
+    assert not result.ok
+    assert ". is on sw-factory/FEA-2-other, another work item's branch" in result.detail
+    assert "ask the owner which item goes first" in result.detail
+    assert "--fix" not in result.detail
 
 
 def test_gate_beside_a_base_merged_after_the_review_passes(beside_project):

@@ -37,7 +37,7 @@ from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import ProjectPaths
 from swfactory.panel import format_target_commits, parse_target_commits
 from swfactory.paths import commits_by_item, is_document, is_rule_file
-from swfactory.targets import TargetState, read_targets, target_folder, target_settings, tracked_changes
+from swfactory.targets import TargetState, _foreign, read_targets, target_folder, target_settings, tracked_changes
 from swfactory.workitems import WORK_ROOT_GIT, WorkItem, ids_in_use, with_letter_suffix
 
 __all__ = [
@@ -539,12 +539,14 @@ def run_gate(
 # --------------------------------------------------------------------------- the gate with targets (beside layout)
 
 def _target_reviewed(
-    repo: Path, state: TargetState, item_id: str, wanted: str | None, refs: list[_BaseRef]
+    repo: Path, state: TargetState, item_id: str, wanted: str | None, refs: list[_BaseRef], prefix: str
 ) -> tuple[bool, str]:
     """The target is on the item's branch, its HEAD is the commit the panel passed for it (or later commits only
     took its base's files: ``_since_the_review``, F21), and no tracked file differs from HEAD (a submodule pointer
-    does not count). A target the reviewed value does not name fails. A target off the branch (a detached HEAD, or
-    another branch) fails with the command that puts it back: its HEAD is not the item's work."""
+    does not count). A target the reviewed value does not name fails. A target off the branch fails, its HEAD not
+    being the item's work: on a detached HEAD or a branch of no work item, with the command that puts it back; on
+    another work item's branch (``prefix`` is the project's branch prefix), saying to ask the owner which item goes
+    first, since that command never moves a target off it."""
     path = state.path
     if wanted is None:
         return False, f"the reviewed commit names no commit for {path}; run the panel again"
@@ -552,7 +554,12 @@ def _target_reviewed(
     problems = []
     fine = f"HEAD {head[:12]} is the commit the panel passed"
     here = current_branch(repo)
-    if here != state.branch:
+    if _foreign(here, prefix, state.branch):
+        problems.append(
+            f"{path} is on {here}, another work item's branch, not on {state.branch}; "
+            "ask the owner which item goes first"
+        )
+    elif here != state.branch:
         problems.append(
             f"{path} is on {here or 'a detached HEAD'}, not on {state.branch}; run "
             f"`sw-factory target check {item_id} {path} --fix`, then the gate again"
@@ -743,7 +750,7 @@ def run_gate_beside(
         refs = _base_refs(repo, state.base)
         checks.append(_run_check(
             f"reviewed-commit {state.path}",
-            lambda: _target_reviewed(repo, state, item.id, wanted.get(state.path), refs),
+            lambda: _target_reviewed(repo, state, item.id, wanted.get(state.path), refs, cfg.branch_prefix),
         ))
     for state in states:
         repo = target_folder(paths, state.path)
