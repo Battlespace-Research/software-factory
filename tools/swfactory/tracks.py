@@ -4,8 +4,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from swfactory.config import PROJECT_CONFIG
-
 TRACK_PREFIX = {"epic": "EPIC", "feature": "FEA", "fix": "FIX"}
 
 _TRACK_FOR_PREFIX = {prefix: track for track, prefix in TRACK_PREFIX.items()}
@@ -29,12 +27,10 @@ def track_for_id(id_: str) -> str:
 
 
 def find_project_root(start: Path) -> Path:
-    """The nearest folder at or above ``start`` that holds a ``sw-factory.yaml``.
+    """The folder that holds the ``sw-factory.yaml`` of the project around ``start`` (its records home).
 
     Raises ``FileNotFoundError`` naming ``start`` when there is none.
     """
-    here = Path(start).resolve()
-    for folder in (here, *here.parents):
-        if (folder / PROJECT_CONFIG).is_file():
-            return folder
-    raise FileNotFoundError(f"no {PROJECT_CONFIG} in {start} or any folder above it")
+    from swfactory.locate import find_project
+
+    return find_project(start).records

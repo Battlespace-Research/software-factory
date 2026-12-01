@@ -60,6 +60,7 @@ from swfactory.reference import NONE, ReferenceError, none_section, reference_ma
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
 from swfactory.setup import SetupAnswers, SetupError, setup_project
+from swfactory.locate import ProjectPaths, find_project
 from swfactory.tracks import TRACK_PREFIX, find_project_root, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
@@ -269,12 +270,16 @@ def _cmd_work_help(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
-def _work_project_root(project: Path | None) -> Path:
-    """The project the ``work`` commands act on: ``--project`` (a folder or its sw-factory.yaml), else the one
-    around the current folder."""
+def project_from_option(project: Path | None) -> ProjectPaths:
+    """The project a command acts on: ``--project`` (a folder or its sw-factory.yaml), else the one around the
+    current folder."""
     if project is None:
-        return find_project_root(Path.cwd())
-    return find_project_root(project.parent if project.is_file() else project)
+        return find_project(Path.cwd())
+    return find_project(project.parent if project.is_file() else project)
+
+
+def _work_project_root(project: Path | None) -> Path:
+    return project_from_option(project).records
 
 
 def _cmd_work_new(args: argparse.Namespace) -> int:
@@ -327,7 +332,7 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         except OSError as err:
             return _print_problems([f"cannot read the quote file {args.quote_file}: {err}"])
     try:
-        root = find_project_root(Path.cwd())
+        root = project_from_option(args.project).records
         cfg = load_project_config(root / PROJECT_CONFIG)
         item = find_work_item(root, args.id)
         record = record_approval(
@@ -346,7 +351,7 @@ def _cmd_approve(args: argparse.Namespace) -> int:
 
 def _cmd_gate(args: argparse.Namespace) -> int:
     try:
-        root = find_project_root(Path.cwd())
+        root = project_from_option(args.project).records
         cfg = load_project_config(root / PROJECT_CONFIG)
         item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
@@ -772,6 +777,12 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--commit", required=True, metavar="C", help="the commit that holds the approved revision")
     approve.add_argument("--host", default="", metavar="H", help="the host of the session, such as claude or codex")
     approve.add_argument("--session", default="", metavar="S", help="the session id, if the host has one")
+    approve.add_argument(
+        "--project",
+        type=Path,
+        metavar="PATH",
+        help="a project folder or sw-factory.yaml (default: the project around the current folder)",
+    )
     approve.set_defaults(handler=_cmd_approve)
     gate = commands.add_parser(
         "gate",
@@ -805,6 +816,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--builds-approved",
         action="store_true",
         help="the owner agreed to the full build (needed when sw-factory.yaml says builds: ask)",
+    )
+    gate.add_argument(
+        "--project",
+        type=Path,
+        metavar="PATH",
+        help="a project folder or sw-factory.yaml (default: the project around the current folder)",
     )
     gate.set_defaults(handler=_cmd_gate)
 
