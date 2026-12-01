@@ -2,7 +2,7 @@
 
 A reusable way for BSI teams to take work from an idea to running software with AI agents. It runs in **Claude Code** and in **Codex** (CLI and the ChatGPT desktop app), lets one model drive another, and scales from a one-session bug fix to a multi-week epic.
 
-> **Status: version 1 core built and merged; not yet piloted.** Built: the `sw-factory` command, the skills for project setup, triage, the work-item orchestrator, the task loop, the review panel and the merge gate, the reviewer and tester subagents and prompts, the role table and the plugin manifests. Its tests pass on Windows and Linux, and a rehearsal on a sample app ran a Fix from setup to a passing merge gate with real Codex reviews ([results](docs/acceptance/2026-10-20-v1-rehearsal-results.md)). Next come the owner-attended runs in each host ([checklist](docs/acceptance/v1-checklist.md)) and a first real project. The sections after Install describe the full [design](docs/specs/2026-10-20-software-factory-design.md) (see also the [decision log](docs/decisions.md)); the [repository layout](#repository-layout) says which parts exist today. The figures below come from the [factory map](docs/map/factory-map.html), which you can open locally in a browser.
+> **Status: version 1 core built and merged; not yet piloted.** Built: the `sw-factory` command, the skills for project setup, triage, the work-item orchestrator, the task loop, the review panel and the merge gate, the reviewer and tester subagents and prompts, the role table and the plugin manifests. Its tests pass on Windows and Linux, and a rehearsal on a sample app ran a Fix from setup to a passing merge gate with real Codex reviews ([results](docs/acceptance/2026-10-20-v1-rehearsal-results.md)). Next come the owner-attended runs in each host ([checklist](docs/acceptance/v1-checklist.md)) and a first real project. The sections after Install describe the full [design](docs/specs/2026-10-20-software-factory-design.md), with the [tailorable guidelines](docs/specs/2026-12-01-tailorable-guidelines-design.md) that made every rule a default and let the records sit beside the project (see also the [decision log](docs/decisions.md)); the [repository layout](#repository-layout) says which parts exist today. The figures below come from the [factory map](docs/map/factory-map.html), which you can open locally in a browser.
 
 ## Install
 
@@ -17,7 +17,7 @@ The short version; the [install guide](docs/guide/install.md) has the prerequisi
 
 You drive the factory by talking to Claude Code or Codex in your project. Open a session at the root of the project's repository, with no uncommitted changes, then:
 
-1. **Set up the project, once.** Say *"Set up this repository for the software factory."* Or pick the skill: in Claude Code, type `/` and choose `bsri-sw-factory:setup-project`; in Codex, type `$` and choose `bsri-sw-factory:setup-project`. It asks you one question at a time (verify commands, approvers, branching), shows every file it made, and commits on a `sw-factory/setup` branch once you approve. You merge that branch.
+1. **Set up the project, once.** Say *"Set up this repository for the software factory."* Or pick the skill: in Claude Code, type `/` and choose `bsri-sw-factory:setup-project`; in Codex, type `$` and choose `bsri-sw-factory:setup-project`. It asks you one question at a time (where the records live, verify commands, approvers, branching), shows every file it made, and commits on a `sw-factory/setup` branch once you approve. You merge that branch. If you choose to keep the records beside the project, it commits them in a git repo of their own instead, and nothing is merged into the product.
 2. **Bring it work.** Say *"Triage this for the factory: the range-ring label shows m for values in km."* It proposes a track (Fix, Feature or Epic) with its reason, opens a work item, and writes the ticket or intent for you to approve.
 3. **Approve in chat.** At each checkpoint it asks one question. Reply *"Approved"* and your exact words are recorded with the commit you approved; or say what to change, and it changes it and asks again.
 4. **Let it run.** It writes a failing test first, fixes, runs your verify command, has reviewers from the other vendor check the change (Claude Code calls Codex; Codex calls Claude), and runs the merge gate. It stops for you at every hard stop, such as anything that touches the main branch, credentials or new dependencies.
@@ -39,9 +39,11 @@ It also plans for change. Models get replaced often, so every model is named in 
 ## Principles
 
 - **Six stages, aligned with the [Claude Academy AI-Native SDLC Playbook](https://academy.claude.com/courses/ai-native-sdlc-playbook):** Plan, Design, Build, Test, Deploy, Maintain.
+- **Every rule is a default.** A project's `TAILORING.md` and your word in chat can bend any step; the factory logs the change and asks once whether to keep it as the project's default. The `sw-factory` command warns about a departure instead of refusing.
+- **It runs when you ask.** The skills start when you ask for the factory, not whenever a bug or an idea comes up in a project that has it set up.
 - **Each stage ends by committing a file,** and that commit starts the next stage.
-- **A person signs off at every stage.** An agent never approves or merges its own work.
-- **Work state is plain files in the project's own repo.** GitHub issues are an optional mirror.
+- **A person signs off at each stage, by default.** An agent never approves or merges its own work.
+- **Work state is plain files in git:** in the project's own repo, or in a records repo beside it that the product never tracks. GitHub issues are an optional mirror.
 - **Models are bound to roles in one table,** never hard-coded in skills, prompts or scripts.
 - **The right amount of process for the size of the work.** A fix is not an epic.
 - **You can always see where things stand,** through a map of the factory and a dashboard of the work.
@@ -172,19 +174,33 @@ The factory's own **evals** are real past tasks rerun whenever a model, skill or
   - production data;
   - business decisions nothing settles.
 
-  A project may add its own, and may keep the older stop at the last failed review round (`third-failed-round`); by default, findings still open after the last round become Fix follow-ups instead.
-- **Staying inside the factory.** Each session checks it runs its role's model and effort when it starts, resumes and changes stage. A departure that changes what is built, reviewed, tested or approved is put to you as a question of its own, and that work waits; a minor one is only logged.
+  A project may add its own or, in its `TAILORING.md`, remove one, and may keep the older stop at the last failed review round (`third-failed-round`); by default, findings still open after the last round become Fix follow-ups instead.
+- **Bending the defaults.** Say a step doesn't fit and the factory adapts for that work item at once, says so in one line and logs it; when the change looks worth repeating, it asks once whether to keep it in the project's `TAILORING.md`. When the factory itself would depart from a default in a way that changes what is built, reviewed, tested or approved (a session running another model than its role's, a review or tester it would skip), it puts that to you as a question of its own and keeps to the default until you agree. A minor difference is only logged.
 - **Sessions hand off cleanly.** `progress.md` is the resume point, every step commits, and a session hands over near its token budget.
 
-A project set up for the factory gets:
+A project set up for the factory chooses where its records live. In the **in-repo** layout (the default) they are committed in the project's own repo:
 
 ```
 <project>/
   sw-factory.yaml        verify command, tracks, mode, hard stops, deploy paths, signals, role overrides
   REVIEW.md              the review checklist
+  TAILORING.md           the project's saved departures from the factory's defaults
   CLAUDE.md/AGENTS.md    a short factory section
   sw-factory/work/<ID>/  intent, decisions, spec, plan, progress, reviews, approvals, demo, retro
 ```
+
+In the **beside** layout they live in a records home: a folder that is its own git repo, inside the product folder but never tracked by it. Work happens in place in the product's own repos (the root repo, a submodule, or several), each on a local branch per work item:
+
+```
+<product>/
+  .sw-factory/             the records home: its own git repo, one branch (main), no remote
+    sw-factory.yaml        the same settings, plus targets: each product repo's own verify commands, base and builds
+    REVIEW.md
+    TAILORING.md
+    sw-factory/work/<ID>/  the same files, plus targets.yaml: each repo's branch, base and start commit
+```
+
+What lands in the product is a line in its local `.git/info/exclude`, which git never commits, and what the work itself produces: the product code, and a Feature's design note in the repo's own documentation. Product commits have plain messages in the repo's own style, with no factory trailers. The factory never pushes them: you merge each repo's branch and push.
 
 ## Deploy and Maintain
 
@@ -202,7 +218,7 @@ There are two release paths, and a project can use either or both:
   4. Agents never hold standing production credentials.
   5. Rollback is rehearsed every release.
 
-In **Maintain**, each signal has a normal range, and anything outside it becomes a draft intent for triage. Every piece of work ends with a retro, and repeat mistakes become proposed additions to the project's `CLAUDE.md`, `REVIEW.md` or skills, where the whole team benefits.
+In **Maintain**, each signal has a normal range, and anything outside it becomes a draft intent for triage. Every piece of work ends with a retro, and repeat mistakes become proposed additions to the project's `CLAUDE.md`, `REVIEW.md` or skills, where the whole team benefits. With the records beside the project, lessons go only to the records home (`TAILORING.md`, `REVIEW.md` or the lessons list), never into the product's files.
 
 ## The dashboard
 
@@ -258,7 +274,7 @@ examples/          sample-app, the small project with a planted bug that the acc
 docs/
   guide/           the install guide, the walkthrough and the command reference
   acceptance/      the v1 acceptance checklist and the results of each run
-  specs/           the design
+  specs/           the design, and the changes made to it since
   plans/           the implementation plan
   decisions.md     the decision log (F-rows, append-only)
   map/             the factory map (HTML) and the exported figures
@@ -275,7 +291,7 @@ Not built yet, per the design: the dashboard and map generators, the Deploy, Mai
 4. Pilot on a real project, chosen later.
 5. The Epic track and the dashboard generator.
 6. Deploy paths (desktop installer and Helm) and Maintain.
-7. Factory evals in CI, then hooks that enforce the rules.
+7. Factory evals in CI. (Hooks that enforce the rules are off the roadmap: every rule is now a default, F47.)
 
 ## Sources and credits
 

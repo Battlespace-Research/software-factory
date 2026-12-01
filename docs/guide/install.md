@@ -2,7 +2,7 @@
 
 This guide sets up the factory on your machine, for Claude Code, for Codex, or for both. Once it is done, go on to [Using the factory](using-the-factory.md).
 
-> **Version 0.5.0.** The `claude` and `codex` commands below were checked against the help text of Claude Code 2.1.294 and Codex CLI 0.163.0 on Windows 11, and `claude plugin validate` passes on the plugin; the third-party install commands are the ones their publishers document. The first full install on a teammate's machine is part of the v1 acceptance run, so tell the factory's maintainers about anything that does not work as written here.
+> **Version 0.6.0.** The `claude` and `codex` commands below were checked against the help text of Claude Code 2.1.294 and Codex CLI 0.163.0 on Windows 11, and `claude plugin validate` passes on the plugin; the third-party install commands are the ones their publishers document. The first full install on a teammate's machine is part of the v1 acceptance run, so tell the factory's maintainers about anything that does not work as written here.
 
 ## What you install
 
@@ -12,7 +12,7 @@ This guide sets up the factory on your machine, for Claude Code, for Codex, or f
 | The `bsri-sw-factory` plugin | The factory's skills (`setup-project`, `intake`, `orchestrate`, …) and, in Claude Code, its reviewer and tester subagents | This repository, through each host's plugin marketplace |
 | Third-party skills | The craft skills the factory calls: grilling, TDD, code review, planning and others | Their own publishers; the factory never copies them |
 
-There is nothing else to trust or turn on: version 1 has no hooks, no MCP servers and no settings changes. The rules are kept by the skills, by git and by the merge gate.
+There is nothing else to trust or turn on: the factory has no hooks, no MCP servers and no settings changes. Its defaults are kept by the skills, by git and by the merge gate, and a project can bend any of them ([Using the factory](using-the-factory.md#11-bending-the-defaults)).
 
 ## Before you start
 
@@ -61,7 +61,7 @@ sw-factory --version
 where python        # PowerShell: where.exe python; Linux or macOS: which -a python
 ```
 
-`sw-factory --version` prints `0.5.0`. The first `python` listed must be your own, the one your projects use, not one inside the factory's clone or pipx's folders. If it is the factory's, take that folder off the PATH and install the command as above.
+`sw-factory --version` prints `0.6.0`. The first `python` listed must be your own, the one your projects use, not one inside the factory's clone or pipx's folders. If it is the factory's, take that folder off the PATH and install the command as above.
 
 **Keep the clone where it is.** The editable install runs the command from the clone, and the command reads the factory's role table, skills list, prompts and project templates (`config/`, `prompts/`, `templates/`) from it. Moving or deleting the clone breaks the command.
 
@@ -183,11 +183,23 @@ Keep the command and the plugin on the same version: `sw-factory --version` and 
 - **Claude Code:** `claude plugin marketplace update bsri-factory`, then `claude plugin update bsri-sw-factory@bsri-factory`, then restart Claude Code.
 - **Codex:** `codex plugin marketplace upgrade bsri-factory`, then check the version with `codex plugin list --marketplace bsri-factory`. If it still shows the old version, remove and add the plugin again: `codex plugin remove bsri-sw-factory@bsri-factory`, then `codex plugin add bsri-sw-factory@bsri-factory`.
 
+## Upgrading from 0.5.0
+
+Version 0.6.0 makes every rule of the factory a default that a project, or you in the moment, can bend, and adds a second layout that keeps the factory's records beside the product instead of in it (decisions F38 to F47 in `docs/decisions.md`).
+
+1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints `0.6.0`.
+2. **Projects already set up need no change.** They keep the in-repo layout and work as before, except:
+   - **Rule departures warn instead of refusing.** `sw-factory config check` prints a `warning:` line for each setting that departs from the factory's defaults (no approvers, no verify command, a work branch that is the base branch, every lens of a track behind a `when:` rule, no lens from the other vendor) and still exits 0 when there are no errors. `work new`, `approve` and `gate` print their warnings on stderr and carry on; `work new` and `approve` also list them under `warnings` in their JSON. An approver not listed under `approvers` is recorded, with a warning. Genuine errors still fail as before: a missing or unreadable file, YAML that does not parse, a value of the wrong type, a failed git command, a record that would be overwritten.
+   - **The skills start only when you ask for the factory** ("triage this for the factory", "continue FIX-3"), not whenever a bug or an idea comes up in the project.
+   - **The skills read `TAILORING.md` first,** next to `sw-factory.yaml`: the project's saved departures from the defaults. Setup creates it for new projects. A project set up earlier has none, which means no saved departures. When you want to save the first one, copy `templates/project/TAILORING.md` from the clone into the project's root and commit it; its header shows the format.
+3. **The beside layout is opt-in, for a project you set up from now on.** It keeps every factory file in a git repo of its own, `.sw-factory/` in the product folder, which the product never tracks; the work happens in place in the product's own repos, with plain commits. There is no tool to move an in-repo project to it. To use it, open a session at the product's root, say *"Set up this repository for the software factory"* and answer `beside` to the first question. [Using the factory](using-the-factory.md#12-records-beside-the-project) explains how it runs.
+4. **New settings in `sw-factory.yaml`,** all optional, with these defaults: `layout: in-repo`, `product_root: ".."`, `branch_prefix: "sw-factory/"`, `targets: {}` (the last three matter only in the beside layout), and `review.sandbox_check: true`. Setting `review.sandbox_check: false` turns off the check that refuses `FACTORY_CODEX_ARGS` options which would change a reviewer's sandbox; every review then run says `sandbox-check=off` in its stamp. The [command reference](reference.md#project-settings) lists them.
+
 ## Upgrading from 0.4.0
 
 Version 0.5.0 brings in rules an earlier project settled while running the factory every day (decisions F24 to F37 in `docs/decisions.md`): fewer, lighter review rounds that never stop the work for you, severity that has to name a failure case, lighter reviewer sets per track, the full verify once per work item instead of at every task, and plan rules for the kinds of task that kept failing late.
 
-1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints `0.5.0`.
+1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints the current version, and the steps of [Upgrading from 0.5.0](#upgrading-from-050) apply too.
 2. **`sw-factory.yaml`**, in each project, only if you want the new defaults (nothing breaks if you leave it):
    - `review.max_rounds: 5` (was 3). Rounds 1 and 2 review the whole change; later rounds only confirm the fixes.
    - Remove `third-failed-round` from `hard_stops` to have findings still open after the last round become Fix follow-ups while the task carries on. Keep it to keep the old stop.
@@ -200,7 +212,7 @@ Version 0.5.0 brings in rules an earlier project settled while running the facto
 
 Version 0.4.0 inlines a reference skill's text into three review lenses' prompts (decision F18 in `docs/decisions.md`): correctness gets `tdd`, maintainability `codebase-design`, and spec compliance `domain-modeling` in projects with a `CONTEXT.md` or ADRs. Projects need no change; the skills must be installed for your user (a project's own copy is never used).
 
-1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints the current version, and the steps of [Upgrading from 0.4.0](#upgrading-from-040) apply too.
+1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints the current version, and the steps of [Upgrading from 0.4.0](#upgrading-from-040) and later apply too.
 2. **Install `codebase-design`** if you do not have it: it is now required. Run the Matt Pocock skills command of step 4 again and pick it (and `domain-modeling`, if your projects keep a `CONTEXT.md` or ADRs).
 3. **Check:** `sw-factory skills check --host claude` and `sw-factory skills check --host codex` print `present codebase-design`. A lens whose reference skill is missing still runs, without it, and the review panel says so.
 
@@ -221,7 +233,7 @@ Version 0.2.0 renamed the factory (decision F16 in `docs/decisions.md`): the com
    - with pipx: `pipx install --force -e <clone>/tools`;
    - without pipx: in the clone, `.venv/Scripts/python -m pip install -e tools` (Linux or macOS: `.venv/bin/python -m pip install -e tools`), then on Windows replace the copied `factory.exe` in your command folder with `<clone>\.venv\Scripts\sw-factory.exe`, and on Linux or macOS replace the old link with `ln -s <clone>/.venv/bin/sw-factory ~/.local/bin/sw-factory` (and delete `~/.local/bin/factory`).
 
-   `sw-factory --version` prints the current version, `0.4.0`. If an old `factory` command is still on the PATH, delete it.
+   `sw-factory --version` prints the current version. If an old `factory` command is still on the PATH, delete it.
 2. **Claude Code.** Remove the old plugin, refresh the marketplace and install the new one, then restart Claude Code:
 
    ```bash
@@ -249,6 +261,6 @@ Version 0.2.0 renamed the factory (decision F16 in `docs/decisions.md`): the com
 | A session spawns a bare `lens-reviewer`, `tester`, `doc-reviewer` or `researcher`, and gets "no such agent" or an agent that is not the factory's | Installed as a plugin (the normal case), the factory's subagents are named `bsri-sw-factory:<name>`, for example `bsri-sw-factory:lens-reviewer`, and the skills always spawn that name: a bare name can resolve to another plugin's agent or your own. If a session tries the bare name, tell it the plugin-qualified one. Bare names are right only when the factory's `agents/` files are installed directly, not through the plugin. `/agents` in Claude Code lists the subagents it has. |
 | `claude plugin marketplace add` or `codex plugin marketplace add` cannot read the repository | You lack access to `Battlespace-Research/software-factory`, or git has no credentials for GitHub. Check with `git ls-remote` (see "Before you start"). |
 | A review run fails on Windows with a Codex sandbox error | Set the environment variable `FACTORY_CODEX_ARGS` to `-c windows.sandbox="unelevated"`. The factory adds it to every `codex exec` run it starts and notes it in each review file it writes. |
-| `sw-factory role run` stops with `FACTORY_CODEX_ARGS: '…' is not allowed` (or `FACTORY_CODEX_ARGS: the -c override of '…' is not allowed`) | The variable may carry `-c key=value` settings and other options, but none that would replace what the factory sets for each run: `-s`/`--sandbox`, `-a`/`--ask-for-approval`, `--full-auto`, `--approve-for-me`, `--dangerously-bypass…`, `--yolo`, `--add-dir`, `-o`/`--output-last-message`, `--output-schema`, `-C`/`--cd`. The same goes for a `-c`/`--config` setting of the keys `sandbox_mode`, `approval_policy`, `sandbox_workspace_write…` (such as `writable_roots` or `network_access`), `sandbox_permissions` or `shell_environment_policy…`, in any spelling (`-c k=v`, `-c=k=v`, `-ck=v`, `--config k=v`, `--config=k=v`; case, spaces and quotes do not matter). Other keys, such as `windows.sandbox`, are fine. Take the refused one out of the variable. |
+| `sw-factory role run` stops with `FACTORY_CODEX_ARGS: '…' is not allowed` (or `FACTORY_CODEX_ARGS: the -c override of '…' is not allowed`) | The variable may carry `-c key=value` settings and other options, but none that would replace what the factory sets for each run: `-s`/`--sandbox`, `-a`/`--ask-for-approval`, `--full-auto`, `--approve-for-me`, `--dangerously-bypass…`, `--yolo`, `--add-dir`, `-o`/`--output-last-message`, `--output-schema`, `-C`/`--cd`. The same goes for a `-c`/`--config` setting of the keys `sandbox_mode`, `approval_policy`, `sandbox_workspace_write…` (such as `writable_roots` or `network_access`), `sandbox_permissions` or `shell_environment_policy…`, in any spelling (`-c k=v`, `-c=k=v`, `-ck=v`, `--config k=v`, `--config=k=v`; case, spaces and quotes do not matter). Other keys, such as `windows.sandbox`, are fine. Take the refused one out of the variable. A project that needs such an option can turn the check off with `review.sandbox_check: false` in its `sw-factory.yaml`; each review then says `sandbox-check=off` in its stamp. |
 | `sw-factory skills check` misses a skill you know is installed in an unusual folder | Set `FACTORY_SKILL_PATHS` to that folder (several folders are separated by `;` on Windows and `:` elsewhere). This only widens the check; it does not change what the host loads. |
 | You want the command to use another clone of the factory | Set `FACTORY_HOME` to that clone's folder. |

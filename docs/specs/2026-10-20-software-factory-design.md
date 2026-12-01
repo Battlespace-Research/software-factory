@@ -1,6 +1,6 @@
 # Software Factory — Design
 
-Status: rev 2.4 · project-generic wording per F19 (2026-10-21) · rev 2.3 · lens reference skills per F18 (2026-10-21) · rev 2.2 track Program renamed Epic per F17 · rev 2.1 names updated per F16 · rev 2 approved by the owner 2026-10-20 ("Approved, create the repo and push it") [F15] · local paths generalized (F19)
+Status: rev 2.5 · superseded in part by `docs/specs/2026-12-01-tailorable-guidelines-design.md` (F38–F47, 2026-12-01): every rule a default, records beside the project, no hooks on the roadmap · rev 2.4 · project-generic wording per F19 (2026-10-21) · rev 2.3 · lens reference skills per F18 (2026-10-21) · rev 2.2 track Program renamed Epic per F17 · rev 2.1 names updated per F16 · rev 2 approved by the owner 2026-10-20 ("Approved, create the repo and push it") [F15] · local paths generalized (F19)
 Decisions: `docs/decisions.md` (F01–F19) · Map: `docs/map/factory-map.html` (published privately) · Dashboard template: `docs/dashboard/factory-dashboard.html`
 
 Items marked **[Claude's call]** were not discussed with the owner; they are proposals the owner can overturn. Everything else was decided with the owner (decision ids in brackets).
@@ -321,6 +321,8 @@ Version 1 delivers: the release checklist and gates for both paths, the smoke-te
 The builder confirms each skill's license before the factory documents it as a dependency for teammates.
 
 ## 14. Rule enforcement and hooks (parked)
+
+Dropped from the roadmap by F47 (2026-12-01): every rule is now a default a project or the owner can bend (F38), and hooks that enforce rules go the other way. The notes below stay as background only.
 
 Version 1 enforces rules through skills, instructions, git practice and the merge gate. Hooks are designed for but not built (owner, 2026-10-20). Background for later:
 - Claude Code hooks can allow, deny or ask before a tool runs. Codex 0.163 has hooks with the same event names and `permissionDecision` field, covering shell, file edits and MCP tools, but cannot "ask" yet, and requires each hook to be trusted under `/hooks`.

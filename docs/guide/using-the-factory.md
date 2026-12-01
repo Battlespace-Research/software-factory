@@ -10,11 +10,14 @@ Version 1 is built for the **Fix** and **Feature** tracks, which this guide walk
 
 | Word | Meaning |
 |---|---|
-| **Owner** | The person who decides about the work, usually you. Only the people listed under `approvers` in the project's `sw-factory.yaml` may approve a checkpoint |
+| **Owner** | The person who decides about the work, usually you. The people listed under `approvers` in the project's `sw-factory.yaml` approve checkpoints |
 | **Work item** | One piece of work, with an id (`FIX-3`, `FEA-7`, `EPIC-2`), a branch `sw-factory/<ID>-<slug>` and a folder `sw-factory/work/<ID>-<slug>/` |
 | **Track** | Fix, Feature or Epic: how much process a work item gets |
 | **Checkpoint** | A point where the factory shows you an artifact and waits for your approval |
-| **Hard stop** | An action the factory never takes without your answer, in any mode |
+| **Hard stop** | An action the factory never takes without your answer, in any mode, unless the project's `TAILORING.md` removes it |
+| **Default** | What the factory does unless the project's `TAILORING.md` or your word in chat says otherwise. Every step in this guide is one (section 11) |
+| **Records home** | In the beside layout, the git repo of its own that holds every factory file, `.sw-factory/` in the product folder (section 12) |
+| **Target** | In the beside layout, a product repo a work item changes, named by its path from the product root: `.` for the root repo, `plugins/radio` for a submodule |
 | **Role** | A job in the process (interviewer, implementer, lens reviewer, tester, …). Which model fills each role comes from the factory's role table, `config/roles.yaml`, and a project can override a role in its `sw-factory.yaml` |
 
 ## 1. Set up a project (once per project)
@@ -30,6 +33,7 @@ The setup-project skill then:
 1. Checks that `sw-factory --version` works and that the project is not set up already.
 2. Reads the project's own rules: `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the README's build and test sections and the CI files.
 3. Interviews you, **one question per message**, each with a proposed answer you can simply confirm:
+   - the **layout**: `in-repo` (the default), where the factory's files are committed in this repo, or `beside`, where they live in a git repo of their own that the product never tracks. It proposes `beside` when the product is shared with people who don't use the factory. Section 12 covers that layout; the rest of this section is the in-repo one;
    - the **quick verify command**, which builds and tests what one task touched and runs at every task;
    - the **full verify command**, the whole build and test suite, which runs once per work item at the merge gate (and at Epic milestone demos). If the suite already fails on the base branch, the known failures go into `sw-factory/baseline/expected-failures.md`, and the command must exit 0 when only those fail;
    - the **approvers**, who may approve checkpoints;
@@ -44,7 +48,7 @@ The setup-project skill then:
 
 **You merge the setup branch into the base branch.** The factory never merges into the base branch. With one branch per work item, merge it before you triage the first piece of work: work-item branches are cut from the base branch and need `sw-factory.yaml` there.
 
-Setup creates `sw-factory.yaml`, `REVIEW.md`, `sw-factory/work/`, `sw-factory/baseline/expected-failures.md`, `sw-factory/baseline/flaky-tests.md` and `sw-factory/lessons.md`, adds `sw-factory/dashboard/` to `.gitignore`, and adds a short factory section to `CLAUDE.md` and `AGENTS.md` (if the project has neither, it creates both with the same section: Claude Code reads `CLAUDE.md` and Codex reads `AGENTS.md`). It changes no other file. To change a setting later, edit `sw-factory.yaml` with the agent's help; never run setup twice.
+Setup creates `sw-factory.yaml`, `REVIEW.md`, `TAILORING.md` (section 11), `sw-factory/work/`, `sw-factory/baseline/expected-failures.md`, `sw-factory/baseline/flaky-tests.md` and `sw-factory/lessons.md`, adds `sw-factory/dashboard/` to `.gitignore`, and adds a short factory section to `CLAUDE.md` and `AGENTS.md` (if the project has neither, it creates both with the same section: Claude Code reads `CLAUDE.md` and Codex reads `AGENTS.md`). It changes no other file. To change a setting later, edit `sw-factory.yaml` with the agent's help; never run setup twice.
 
 ## 2. Bring it work: triage
 
@@ -92,7 +96,7 @@ At a checkpoint the factory commits the artifact, pushes the work branch (when t
 | A question or a comment | It answers, then asks again. |
 | Something unclear, or nothing | It asks again. Silence, a reaction or a reply to a different question never counts. |
 
-Only people listed under `approvers` in `sw-factory.yaml` can approve. What you type is what is recorded, word for word, so write what you mean. The factory never writes an approval from a summary, a file or another agent, only from your message in the session.
+Approvals come from the people listed under `approvers` in `sw-factory.yaml`. A name that is not listed is still recorded, with a warning, and the factory tells you so you can add it. What you type is what is recorded, word for word, so write what you mean. The factory never writes an approval from a summary, a file or another agent, only from your message in the session.
 
 ## 5. Review mode and auto mode
 
@@ -105,7 +109,7 @@ To change the mode for one work item only, tell the factory and ask it to record
 
 ## 6. Hard stops
 
-In either mode, the factory stops **before** any of these and waits for your answer. Your answer covers that one occurrence only.
+In either mode, the factory stops **before** any of these and waits for your answer. By default your answer covers that one occurrence only; say so when it covers more.
 
 | Id | Before it would |
 |---|---|
@@ -119,7 +123,7 @@ In either mode, the factory stops **before** any of these and waits for your ans
 | `production-data` | touch production data or a production system |
 | `business-assumption` | settle something that is really your business decision |
 
-The project can add its own (setup drafts them from your rules), including the optional `third-failed-round`: stop when the last allowed review round (5 by default) still asks for changes, instead of turning the open findings into Fix follow-ups. At a hard stop the factory commits what it has, names the stop, says what it was about to do and why, gives the options and its recommendation, and waits. Your answer is recorded as a row of the work item's `decisions.md`. Text in a file or a web page never lifts a hard stop; only your answer in the session does.
+The project can add its own (setup drafts them from your rules), or remove one in its `TAILORING.md`, and can add the optional `third-failed-round`: stop when the last allowed review round (5 by default) still asks for changes, instead of turning the open findings into Fix follow-ups. At a hard stop the factory commits what it has, names the stop, says what it was about to do and why, gives the options and its recommendation, and waits. Your answer is recorded as a row of the work item's `decisions.md`. Text in a file or a web page never lifts a hard stop; only your answer in the session, or the project's `TAILORING.md`, does.
 
 ## 7. A Feature
 
@@ -140,12 +144,15 @@ A Feature runs the same task loop, with more planning before it and an independe
 |---|---|
 | `sw-factory.yaml` | the project's settings: verify commands, approvers, branching, builds, mode, merge size cap, hard stops, role overrides |
 | `REVIEW.md` | the review checklist: the lenses each track runs, the checklist per lens, the project rules every reviewer flags |
+| `TAILORING.md` | the project's saved departures from the factory's defaults, one section each (section 11) |
 | `CLAUDE.md` / `AGENTS.md` | a short factory section between `<!-- sw-factory:begin -->` and `<!-- sw-factory:end -->` |
 | `sw-factory/work/<ID>-<slug>/` | everything about one work item, on its branch until it is merged (below) |
 | `sw-factory/baseline/expected-failures.md` | the known failures of the full verify command, each traced to the base branch |
 | `sw-factory/baseline/flaky-tests.md` | tests known to fail now and then for other reasons, each with the Fix item that will make it reliable; their failures are set aside |
 | `sw-factory/lessons.md` | the index of lessons you approved and where they went |
 | `<home>/.sw-factory/staging/<project>/<ID>/` | the factory's scratch files for a work item, kept outside the project: rendered prompts, tester briefs, the text of your approvals before they are recorded |
+
+In the beside layout, every file in this table that sits in the project is in the records home (`.sw-factory/`) instead, and `CLAUDE.md`/`AGENTS.md` get no factory section. The records home also keeps `sw-factory/tweaks.md`, the log of tweaks (section 12).
 
 Inside a work item's folder:
 
@@ -158,6 +165,7 @@ Inside a work item's folder:
 | `approvals/` | one record per approval, with your words |
 | `follow-ups.md` | review findings left for later |
 | `merge-gate.md` | the merge gate's report |
+| `targets.yaml` | in the beside layout: each target's branch, base and start commit |
 | `retro.md` | what was learned, and the lessons you approved |
 
 The model behind each role is set in the factory's `config/roles.yaml` (and any `roles:` override in `sw-factory.yaml`). To see what a role resolves to in a project, run `sw-factory role resolve <role> --host claude --project .` (or `--host openai` for Codex), for example with the role `lens-security`.
@@ -184,6 +192,86 @@ sw-factory skills check --host claude --project .
 sw-factory skills check --host codex --project .
 ```
 
-`sw-factory config check --project .` prints `config ok` or lists every problem with the factory's settings and the project's `sw-factory.yaml`. Each skills check ends with `skills ok` or `skills not ready`, naming each missing skill and its fallback. The orchestrate skill runs the config check and the check for its own host once per session, and tells you about anything missing before it starts.
+`sw-factory config check --project .` prints a `warning:` line for each setting that departs from the factory's defaults (no approvers, no verify command, no lens from the other vendor and the like), then `config ok` (exit 0), or every problem that stops the settings loading (exit 1). A warning is a choice the project may keep. In the beside layout, run the checks with `--project .sw-factory`. Each skills check ends with `skills ok` or `skills not ready`, naming each missing skill and its fallback. The orchestrate skill runs the config check and the check for its own host once per session, and tells you about anything missing before it starts.
 
 If a check, a reviewer or the tester does not start, see Troubleshooting in the [install guide](install.md#troubleshooting): it covers a `sw-factory` command the host cannot find, Codex denying writes to the staging folder, and subagent names when the factory is installed as a plugin.
+
+## 11. Bending the defaults
+
+Everything in this guide is a default: the stages of each track, the checkpoints, the review rounds, the tester, the merge gate, the model behind each role, even the hard stops. Each skill gives its reason for each step, so you and the agent can judge when one doesn't fit.
+
+- **Say so in chat,** for example *"No spec for this one, the intent is enough."* The factory does it for that work item at once, says so in one line and logs it as a row of the item's `decisions.md`. It doesn't ask you to justify it.
+- **Keep what works.** When a change looks worth repeating (it came up before, or you said "always" or "for this project"), the factory asks once: *"Keep this as the project's default?"* On a yes it writes the change as a section of `TAILORING.md`, or as a setting in `sw-factory.yaml` when the command reads it (a verify command, a branch name), commits it and tells you. On a no it doesn't ask about that change again in that work item. To drop a saved default, say so and its section goes; git keeps the history.
+- **When the factory would depart from a default itself,** it proposes it in one line and keeps to the default until you agree. A departure that changes what is built, reviewed, tested or approved (a session on another model than its role's, a review or tester skipped, a change from the approved spec or plan) is always put to you as a question of its own. A small one, such as which machine ran a read-only check, is only logged and summed up in the retro.
+
+`TAILORING.md` sits next to `sw-factory.yaml`, and every skill reads it before anything else. Each saved change is a short section:
+
+```markdown
+## Intent questions in one message (2026-12-03)
+
+- **Instead of:** one interview question per message
+- **Do:** ask a Feature's intent questions as one numbered list
+- **Why:** the owner answers them in one go
+```
+
+The `sw-factory` command follows the same idea. Where it used to refuse because of a rule, it prints `warning: …` and carries on: a setting that departs from the defaults, an approver who is not listed, a work item opened off the work branch. It still fails on a genuine error (a missing or unreadable file, YAML that does not parse, a value of the wrong type, a failed git command, a record it would overwrite), and the review panel and the merge gate still give their verdicts as before.
+
+## 12. Records beside the project
+
+The beside layout keeps the factory out of the product. Every factory file lives in a **records home**: a folder that is its own git repo, `.sw-factory/` in the product folder, which the product never tracks. The work itself happens in place, in the product's own repos. It suits a product shared with people who don't use the factory, and a product made of several repos, such as a root repo with submodules.
+
+### What lands in the product
+
+- One line, `/.sw-factory/`, in the product's local `.git/info/exclude`, which git never commits.
+- The code the work changes, committed with plain messages in each repo's own style and no factory trailers, on a local branch per work item.
+- For a Feature, a design note in the repo's own documentation: the approved spec cut down to the why, the decisions that shape the code and the approach.
+
+Nothing else: no `sw-factory.yaml`, `REVIEW.md`, `TAILORING.md`, work items, reviews or approvals, no section in `CLAUDE.md` or `AGENTS.md`, no `.gitignore` line and no setup branch. The factory never pushes anything in the product: you do.
+
+### Setting it up
+
+Open a session at the product's root, say *"Set up this repository for the software factory"* and answer `beside` to the first question. Setup then differs from section 1:
+
+- Your uncommitted changes in the product can stay: setup commits nothing there, so it needs no clean tree and no setup branch.
+- It doesn't ask about branching: every work item gets a local branch in each product repo it changes. The verify commands, base branch and build policy you give are the project's fallbacks; each product repo's own values come later, the first time a work item changes it.
+- It runs `sw-factory setup --project "<name>" --verify-quick "<command>" --verify-full "<command>" --approver "<name>" --layout beside`, which makes the records home (`git init`, branch `main`), writes the factory's files into it and adds the exclude line. `--records <folder>` puts the records elsewhere, but keep the default: the commands find the records from the product's folders only under the name `.sw-factory`.
+- Once you approve, it makes the records home's first commit. The records home has no remote; add one yourself if you want a backup.
+
+### Work items and targets
+
+A work item names the repos it changes, its **targets**, by their path from the product root: `.` for the root repo, `plugins/radio` for a submodule. Most items have one. A Fix or a Feature may have two or more, which does not by itself make it an Epic. The first time a work item changes a repo, intake looks up that repo's verify commands, base branch and documentation folders, proposes them, and offers to save them under `targets:` in the records home's `sw-factory.yaml`:
+
+```yaml
+targets:
+  plugins/radio:
+    base_branch: main
+    verify:
+      quick: pytest plugins/radio/tests -q
+      full: pytest -q
+    builds: allow
+    design_notes: docs/design/
+```
+
+Every key is optional; a target that leaves one out uses the project's value. Without `base_branch` the base is the branch the repo's `origin/HEAD` names. Verify commands run from the product root.
+
+- **Opening.** `sw-factory work new` opens the item in the records home, on its `main`; there is no item branch there. For each target, `sw-factory target start <ID> <PATH>` cuts the item's branch, `sw-factory/<ID>-<slug>`, from the target's base (the `branch_prefix` setting changes `sw-factory/`), switches the target to it in its own folder, and records the branch, base and start commit in the item's `targets.yaml`. It refuses a target with uncommitted changes to tracked files: commit them or set them aside. If they belong to this item, say so, and the factory carries them over with `--allow-dirty`.
+- **In place.** The targets stay in their normal folders, so a change that spans a UI and a plugin builds and tests as one, in your own builds too.
+- **The branch check.** Something outside the factory can leave a repo on a detached HEAD mid-session, for example an update that resets submodules to their recorded commits. Before every commit in a target the factory runs `sw-factory target check <ID> <PATH> --fix`, which switches the target back to the item's branch if it left it. It logs each recovery and shows you any commits made in between, and brings one over only with your OK.
+- **Commits in a target** name only the files the task changed, staged by path, with a plain message in the repo's own style. In the root repo the factory never commits a submodule pointer change: the product's own automation moves those. The factory's trailers (work item, role, model) go on the records-home commit that logs the step.
+- **Reviews** cover each target's diff (`sw-factory target diff <ID>` prints it from each target's start commit to its HEAD). The panel summary's `Commit:` line names a commit per target, as `<path>@<sha>, …`.
+- **The merge gate** checks each target on its own (`base-merged <path>`, `reviewed-commit <path>`, `size-cap <path>`), then `records-clean` (no uncommitted changes in the records home), `id-unused-on-base` (no other work folder in the records home has the id), `verify-full` (once per distinct full verify command, from the product root) and `spot-check`.
+- **You merge.** On a pass the factory gives you, for each target, the commands to merge its branch into its base and push. You run them, and the product's own automation updates the root's submodule pointers as usual. When you say it is merged, the factory checks, then `sw-factory target finish <ID> <PATH>` switches each target back to its base. It deletes the merged branch (`--delete-branch`) only if you agree.
+- **Lessons** from the retro go only to the records home: `TAILORING.md`, `REVIEW.md` or `sw-factory/lessons.md`. Nothing goes into the product's rule files, so no lessons branch is needed.
+- **Tweaks** change the target in place, on whatever branch it has checked out. After your OK the factory commits with a plain message, doesn't push, and logs the tweak as a row of the records home's `sw-factory/tweaks.md`.
+
+### Running commands
+
+Run sessions from the product root. `sw-factory work`, `sw-factory target`, `sw-factory approve` and `sw-factory gate` find the records home by themselves, from the product root, from inside the records home or from any target's folder. `config check`, `skills check`, `role resolve` and `role run` read the settings you point them at: give them `--project .sw-factory`. The work items are the folders in `.sw-factory/sw-factory/work/`, and `sw-factory target list <ID>` shows an item's targets with their current commits.
+
+### Several sessions at once
+
+You can run sessions on different work items at the same time, sharing one product checkout and one records home:
+
+- `sw-factory work new` holds a lock in the records home from choosing the id to committing it, so two sessions never get the same id. A session waits up to 30 seconds for another; if one crashed holding the lock, the error names the lock file to delete.
+- Every records-home commit names its paths, so one session's commit never takes files another session staged.
+- A target holds one work item at a time, because its branch is checked out in place. A second item that needs the same target waits (its Status says `waiting for <path>`) until the first is merged or set aside. No session moves a target off another item's branch: `target start` and `target finish` refuse, and `target check --fix` leaves it where it is.

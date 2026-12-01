@@ -9,11 +9,11 @@ For a walkthrough, read [Using the factory](using-the-factory.md). For installin
 
 ## Skills
 
-In Claude Code, type `/` and pick `bsri-sw-factory:<skill>`. In Codex, type `$` and pick `bsri-sw-factory:<skill>`. You can also just say what you want; the agent picks the skill.
+In Claude Code, type `/` and pick `bsri-sw-factory:<skill>`. In Codex, type `$` and pick `bsri-sw-factory:<skill>`. You can also just say what you want from the factory; the agent picks the skill. The skills start only when you ask for the factory, not whenever a bug or an idea comes up in a project that has it set up.
 
 | Skill | What it does | When you use it |
 |---|---|---|
-| `setup-project` | Sets a project up once: interviews you one question at a time, writes `sw-factory.yaml` and `REVIEW.md`, settles conflicts with the project's own rules, checks both hosts, and commits on a setup branch once you approve | Once per project: *"Set up this repository for the software factory."* |
+| `setup-project` | Sets a project up once: interviews you one question at a time, writes `sw-factory.yaml`, `REVIEW.md` and `TAILORING.md`, settles conflicts with the project's own rules, checks both hosts, and commits once you approve: on a setup branch, or in the records home when the records sit beside the project | Once per project: *"Set up this repository for the software factory."* |
 | `intake` | Sizes new work, proposes a track (or takes the one you name), opens the work item, and writes and confirms a Fix ticket | Each new bug, change or idea: *"Triage this for the factory: …"*, or *"Triage this as a Feature: …"* |
 | `orchestrate` | Moves a work item through its track's stages, stops at checkpoints, records your approvals, writes the retro, and hands each task and the merge to the skills below | To start or resume a work item: *"Continue FEA-7."* |
 | `task-loop` | Runs one task: failing test, fix, quick verify, review panel, fix rounds, tester, close | Called by `orchestrate`; you don't need to call it |
@@ -22,7 +22,9 @@ In Claude Code, type `/` and pick `bsri-sw-factory:<skill>`. In Codex, type `$` 
 
 ## The `sw-factory` command
 
-Every command takes `--help` for its full options. Commands that work on a project find it from the current folder (the folder holding `sw-factory.yaml`, or one above it); most accept `--project PATH` to point elsewhere.
+Every command takes `--help` for its full options. Commands that work on a project find it from the current folder: the nearest folder, at or above it, that holds `sw-factory.yaml`, or `.sw-factory/sw-factory.yaml` for a project whose records sit beside it. Most accept `--project PATH` to point elsewhere. In the beside layout, `work`, `target`, `approve` and `gate` find the records home from the product root, from inside the records home or from any target's folder; `config check`, `skills check`, `role resolve` and `role run` read the settings in the folder you give, so pass them `--project .sw-factory`.
+
+A setting or an action that departs from the factory's defaults gives a `warning: …` line, and the command carries on: see [Warnings](#warnings).
 
 ### Commands you are likely to run yourself
 
@@ -31,44 +33,77 @@ Every command takes `--help` for its full options. Commands that work on a proje
 | `sw-factory --version` | Prints the installed version. |
 | `sw-factory work status <ID>` | Shows where a work item stands: its stage, state, next step and last update. |
 | `sw-factory skills check --host claude` | Checks that the third-party skills the factory's roles need are installed for Claude Code. Use `--host codex` for Codex. Exit 0 ready, 1 not ready. |
-| `sw-factory config check --project .` | Checks the factory's role table and skills registry, and this project's `sw-factory.yaml` and `REVIEW.md`. Exit 0 ok, 1 problems. |
+| `sw-factory config check --project .` | Checks the factory's role table and skills registry, and this project's `sw-factory.yaml` and `REVIEW.md`. Prints a `warning:` line for each setting that departs from the factory's defaults, then `config ok` (exit 0), or the problems that stop the settings loading (exit 1). In the beside layout: `--project .sw-factory`. |
 
 ### Setting up
 
 | Command | What it does |
 |---|---|
-| `sw-factory setup --project NAME --verify-quick CMD --verify-full CMD --approver NAME` | Creates `sw-factory.yaml`, `REVIEW.md`, the `sw-factory/` folders and a factory section in `CLAUDE.md`/`AGENTS.md`, and prints the project rules that conflict with factory defaults. Options: `--base`, `--branching per-item\|single`, `--work-branch`, `--builds allow\|ask`, `--mode review\|auto`. It never commits, and it refuses (exit 2) if the project is already set up. The setup-project skill runs it for you. |
+| `sw-factory setup --project NAME --verify-quick CMD --verify-full CMD --approver NAME` | Creates `sw-factory.yaml`, `REVIEW.md`, `TAILORING.md`, the `sw-factory/` folders and a factory section in `CLAUDE.md`/`AGENTS.md`, and prints JSON: the files `created` and `updated`, and the project rules that conflict with factory defaults (`conflicts`). Options: `--base`, `--branching per-item\|single`, `--work-branch`, `--builds allow\|ask`, `--mode review\|auto`, `--layout in-repo\|beside` (default `in-repo`) and `--records PATH`. With `--layout beside` it writes the same files into the records folder (`--records`, relative to the current folder; default `.sw-factory`), runs `git init` there (branch `main`), and adds that folder to the product's local exclude file, the only file it changes in the product. Keep the default folder: the other commands find the records from the product's folders only under that name. It never commits in the product, and it refuses (exit 2) when the project is already set up or a file it would create exists; edit the settings instead. The setup-project skill runs it for you. |
 
 ### Work items
 
 | Command | What it does |
 |---|---|
-| `sw-factory work new --track fix --slug km-label --title "Range ring label shows m for km"` | Opens a work item: takes the next free id for the track (`FIX-`, `FEA-`, `EPIC-`), creates and switches to its branch, copies the track's files into `sw-factory/work/<ID>-<slug>/`, and commits. `--track` is `fix`, `feature` or `epic`. |
+| `sw-factory work new --track fix --slug km-label --title "Range ring label shows m for km"` | Opens a work item: takes the next free id for the track (`FIX-`, `FEA-`, `EPIC-`), creates and switches to its branch, copies the track's files into `sw-factory/work/<ID>-<slug>/`, and commits. `--track` is `fix`, `feature` or `epic`. Prints JSON with `id`, `track`, `slug`, `title`, `branch`, `folder` and `warnings` (with `single` branching, opening an item off the work branch is a warning, not a refusal). In the beside layout it commits in the records home on its current branch and cuts no branch (`"branch": null`); it holds a lock there from taking the id to committing, so two sessions never take the same id, and waits up to 30 seconds for another session's lock. |
 | `sw-factory work status <ID>` | Prints the work item's Status line as JSON. |
 | `sw-factory work set-status <ID> --stage S --state S --next TEXT --note TEXT` | Rewrites the Status line and adds a note at the top of the log in `progress.md`. Doesn't commit. |
+
+### Targets (beside layout)
+
+A target is a product repo a work item changes, named by its path from the product root (`.` for the root repo, `plugins/radio` for a submodule). These commands switch targets to the item's branch in place and keep `targets.yaml` in the item's folder: each target's branch, base and start commit. They never commit, push, stash or discard anything in a target, and never switch a target that is on another item's branch. Each takes `--project PATH`.
+
+| Command | What it does |
+|---|---|
+| `sw-factory target start <ID> <PATH>` | Switches the target to the item's branch, `sw-factory/<ID>-<slug>` (the prefix is `branch_prefix`), cutting it from the target's base when it is new, and records it in `targets.yaml`; prints that entry as JSON. The base is the target's `base_branch`, else the branch `origin/HEAD` names, else the project's `base_branch`. Refuses a target with uncommitted changes to tracked files (submodule pointers aside) unless `--allow-dirty`, which carries them over, and a target on another item's branch. |
+| `sw-factory target check <ID> [<PATH>]` | Checks that each target (or the one named) is on the item's branch; prints JSON with `ok`, `on`, `detail` and `stray` (commits on the current HEAD that the branch lacks) per target. Exit 0 when all are, 1 otherwise. `--fix` switches a target that left the branch back to it; it leaves a target on another item's branch where it is. |
+| `sw-factory target finish <ID> <PATH>` | Switches the target back to its base; prints JSON. `--delete-branch` also deletes the item's local branch, which git allows only once it is merged. |
+| `sw-factory target diff <ID>` | Prints each target's diff from its start commit to HEAD, under a `### <path> (<start>..<head>)` line. |
+| `sw-factory target list <ID>` | Prints the item's targets as JSON: path, branch, base, start and current `head`. |
 
 ### Approvals
 
 | Command | What it does |
 |---|---|
-| `sw-factory approve <ID> <artifact> --rev R --quote-file FILE --approver NAME --commit SHA` | Records an owner's approval from their exact words (in a file, so the shell can't change them; `--quote` takes the text directly). The approver must be listed in `sw-factory.yaml`. Writes `approvals/<artifact>-rev<R>.md`; never overwrites one. Exit 0 recorded, 1 refused. Options: `--host`, `--session`. |
+| `sw-factory approve <ID> <artifact> --rev R --quote-file FILE --approver NAME --commit SHA` | Records an owner's approval from their exact words (in a file, so the shell can't change them; `--quote` takes the text directly). Writes `approvals/<artifact>-rev<R>.md` and prints JSON with its `path` and any `warnings`: an approver not listed in `sw-factory.yaml` is recorded with a warning. Exit 0 recorded, 1 refused, for example over an empty quote, a bad revision or a record that already exists (it never overwrites one). Options: `--host`, `--session`, `--project`. In the beside layout `--commit` is the records-home commit that holds the approved revision. |
 
 ### Roles and reviews
 
 | Command | What it does |
 |---|---|
 | `sw-factory role resolve <role> --host claude --author claude` | Shows which vendor, model and effort a role uses, and how it will run: in the main session, as a subagent, or as a headless command. `--host` and `--author` name a **vendor** here: `claude` or `openai`. `--fallback` shows the fallback binding. |
-| `sw-factory role run <role> --host claude --author claude --prompt FILE --out FILE` | Runs a headless reviewer through `codex exec` or `claude -p` and writes its review, with a provenance line, to `--out`. Exit 0 written, 1 failed (try again with `--fallback`), 3 the role runs in the session or as a subagent instead. `--schema FILE` asks Codex for JSON. |
+| `sw-factory role run <role> --host claude --author claude --prompt FILE --out FILE` | Runs a headless reviewer through `codex exec` or `claude -p` and writes its review, with a provenance line, to `--out`. Exit 0 written, 1 failed (try again with `--fallback`), 3 the role runs in the session or as a subagent instead. `--schema FILE` asks Codex for JSON. With `--project`, a project whose `sw-factory.yaml` says `review.sandbox_check: false` skips the check on `FACTORY_CODEX_ARGS` (below), and the review's stamp says `sandbox-check=off`. |
 | `sw-factory prompt render TEMPLATE --set NAME=VALUE --out FILE` | Fills in a prompt template. `--from-review-md REVIEW.md --lens security` adds that lens's checklist and the nit cap. Refuses missing or unused values. `--set round=N` also fills the review prompts' round type: rounds 1 and 2 are full reviews, later rounds confirmation rounds (F24); `--full-review` makes any round of a lens prompt a full review (a merge-gate re-review). The correctness, maintainability and spec prompts also need `--reference-skill NAME --host claude` (or `--host codex`, the app): it inlines the installed skill NAME that `config/skills.yaml` registers for the lens (its `SKILL.md` and listed files, or its fallback's `SKILL.md`), searching only your user's skill folders, and prints `reference: NAME sha256:…`; when the skill is not installed, or with `--reference-skill none`, the prompt says none was available and it prints `reference: none`. The spec prompt also takes `--set domain_files=…`. |
 | `sw-factory skills path codebase-design --host claude` | Prints the absolute path of an installed skill's `SKILL.md`, found where that app loads skills from (exit 0), or `none` when it is not installed (exit 1). `--host` is the app, `claude` or `codex`; `--project PATH` searches the project's own skill folders too, `--home PATH` another home folder. Handy to see which copy of a skill a host would use; the review panel inlines reference skills with `prompt render --reference-skill`. |
-| `sw-factory panel lenses WORK_DIR --task T1 --round 2 [--fresh] [--surface] [--last-task] [--start SHA]` | Prints the lenses that review this round, one per line, then comment lines: `# whole change` for a lens that reviews the whole item, `# carried` for each whose earlier pass stands (from round 2, F22), `# not run` for each that `REVIEW.md`'s `when:` keeps off this task (F26). `--fresh`: no pass carries (a merge-gate re-review). `--surface`: the task touches a security surface; `--last-task`: it is the item's (or Epic milestone's) last task; `--start`: where the change starts, for a `code-lines>N` rule. `panel combine` takes the same three. |
-| `sw-factory panel combine WORK_DIR --task T1 --round 1` | Reads the round's lens reviews and writes the panel summary `reviews/<task>-r<round>-panel.md`. Exit 0 PASS, 1 CHANGES, 2 INCOMPLETE (a lens is missing or unreadable). `--commit` names the reviewed commit (default HEAD). |
+| `sw-factory panel lenses WORK_DIR --task T1 --round 2 [--fresh] [--surface] [--last-task] [--start SHA]` | Prints the lenses that review this round, one per line, then comment lines: `# whole change` for a lens that reviews the whole item, `# carried` for each whose earlier pass stands (from round 2, F22), `# not run` for each that `REVIEW.md`'s `when:` keeps off this task (F26). `--fresh`: no pass carries (a merge-gate re-review). `--surface`: the task touches a security surface; `--last-task`: it is the item's (or Epic milestone's) last task; `--start`: where the change starts, for a `code-lines>N` rule. `panel combine` takes the same three. In the beside layout, leave out `--start`: lines are counted in each target from the start `targets.yaml` records. |
+| `sw-factory panel combine WORK_DIR --task T1 --round 1` | Reads the round's lens reviews and writes the panel summary `reviews/<task>-r<round>-panel.md`. Exit 0 PASS, 1 CHANGES, 2 INCOMPLETE (a lens is missing or unreadable). `--commit` names the reviewed commit (default HEAD; in the beside layout, each target's HEAD, written `<path>@<sha>, …` in the summary's `Commit:` line). |
 
 ### Merging
 
 | Command | What it does |
 |---|---|
-| `sw-factory gate <ID> --spot-check "AC2: 25 km now reads 25.0 km"` | Runs the six merge-gate checks (base merged in, commit is the reviewed one with no uncommitted changes, size under the cap, id unused on the base, full verify passes, spot check recorded) and writes `merge-gate.md`. Exit 0 PASS, 1 FAIL, 2 could not run. Options: `--reviewed-commit`, `--no-verify`, `--builds-approved` (needed when the project says `builds: ask`), and `--verified-by REPORT --verified-at SHA` to cite an earlier full run that passed on SHA instead of running it again, which the gate accepts only when the report is committed, shows that pass, and only documents changed since (F27). The reviewed commit defaults to the newest panel summary that passed, or that ended the last allowed round with its disposition written (F24); later commits that changed only other work items' files or the project's rule files do not fail it (F29). With `branching: single` the size cap measures only the item's own commits. It never merges; you do. |
+| `sw-factory gate <ID> --spot-check "AC2: 25 km now reads 25.0 km"` | Runs the six merge-gate checks (base merged in, commit is the reviewed one with no uncommitted changes, size under the cap, id unused on the base, full verify passes, spot check recorded) and writes `merge-gate.md`. Exit 0 PASS, 1 FAIL, 2 could not run. Options: `--reviewed-commit`, `--no-verify`, `--builds-approved` (needed when the project says `builds: ask`), and `--verified-by REPORT --verified-at SHA` to cite an earlier full run that passed on SHA instead of running it again, which the gate accepts only when the report is committed, shows that pass, and only documents changed since (F27). The reviewed commit defaults to the newest panel summary that passed, or that ended the last allowed round with its disposition written (F24); later commits that changed only other work items' files or the project's rule files do not fail it (F29). With `branching: single` the size cap measures only the item's own commits. `--project` points at the project. It never merges; you do. In the beside layout the checks are per target: `base-merged <path>`, `reviewed-commit <path>` (the target's HEAD is its commit in the panel's `<path>@<sha>, …` value, and its tracked files are clean) and `size-cap <path>` for each target, then `records-clean` (no uncommitted tracked changes in the records home), `id-unused-on-base` (no other work folder in the records home has the id), `verify-full` (one check per distinct full verify command, `verify-full <paths>` when targets differ, each run once from the product root) and `spot-check`. `--reviewed-commit` then takes a `<path>@<sha>, …` value, and a report cited with `--verified-by` must be in the records home and show a passing full run on each target's reviewed commit. |
+
+## Warnings
+
+Where a rule of the factory used to make a command refuse, the command now prints `warning: <text>` and carries on, because every rule is a default the project can bend:
+
+- `config check` (on stdout, before `config ok`): no `approvers`, no `verify.quick` or `verify.full`, `branching: single` with no `work_branch` or with the base branch as the work branch, every lens of a track behind a `when:` rule in `REVIEW.md`, no lens from the other vendor that runs on every task.
+- `work new`, `approve` and `gate` (on stderr): the warnings about `sw-factory.yaml`, so they no longer exit 2 over those settings. `work new` also warns when it opens an item off the `single` work branch, and `approve` when the approver is not listed. `work new` and `approve` list their warnings under `warnings` in their JSON.
+
+A genuine error still fails: a missing or unreadable file, YAML that does not parse, a value of the wrong type or outside its choices, a git command that fails, and a write that would overwrite a record. Verdicts keep their exit codes: `gate` 1 on FAIL, `panel combine` 1 on CHANGES and 2 on INCOMPLETE.
+
+## Project settings
+
+Setup writes every key of `sw-factory.yaml` with its default and a comment saying what it does. These are the keys for the two layouts and the reviewer sandbox check:
+
+| Key | Default | What it does |
+|---|---|---|
+| `layout` | `in-repo` | `in-repo`: the factory's files are in the project's repo. `beside`: they are in a records home, a git repo of its own that the product never tracks. |
+| `product_root` | `..` | In the beside layout, where the product is, relative to the records home. |
+| `branch_prefix` | `sw-factory/` | In the beside layout, what an item's branch in a target starts with; it must end in `/`. |
+| `targets` | `{}` | In the beside layout, each product repo's own settings, keyed by its path from the product root (`.` for the root repo): `base_branch`, `verify` (`quick`, `full`), `builds` and `design_notes` (where a Feature's design note goes in that repo). All optional; the project's values are the fallback. |
+| `review.sandbox_check` | `true` | `false` turns off the check that refuses `FACTORY_CODEX_ARGS` options which would change a reviewer's sandbox, approvals, output file or working folder. Every review run under it says `sandbox-check=off` in its stamp. |
 
 ## Two meanings of `--host`
 
@@ -80,4 +115,4 @@ Every command takes `--help` for its full options. Commands that work on a proje
 |---|---|
 | `FACTORY_HOME` | Where the factory's files are (`config/`, `prompts/`, `templates/`). Needed only if `sw-factory` can't find them from its install. |
 | `FACTORY_SKILL_PATHS` | Extra folders to search for installed skills, separated like `PATH`. |
-| `FACTORY_CODEX_ARGS` | Extra arguments added to every `codex exec` run, for example `-c windows.sandbox="unelevated"` when Codex's elevated Windows sandbox fails. Anything that would change a reviewer's sandbox, approvals, output file or working folder is refused. |
+| `FACTORY_CODEX_ARGS` | Extra arguments added to every `codex exec` run, for example `-c windows.sandbox="unelevated"` when Codex's elevated Windows sandbox fails. Anything that would change a reviewer's sandbox, approvals, output file or working folder is refused, unless the project sets `review.sandbox_check: false`. |
