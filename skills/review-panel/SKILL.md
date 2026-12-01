@@ -9,6 +9,8 @@ description: "BSRI software factory: Runs the software factory's review panel on
 
 Reviews one task's committed change through several lenses at once: each lens is a separate reviewer with its own checklist, and at least one comes from the other vendor. Then it combines their verdicts into one. You run the reviewers and record what they say; you don't write, shorten or correct a review yourself, so each verdict stays the reviewer's.
 
+A project in the beside layout keeps its records in a git repo of their own and changes the product's repos in place: "In the beside layout", at the end, says where this skill differs.
+
 Uses skills: code-review, tdd, codebase-design, domain-modeling
 
 The code-review skill is the lens reviewers' craft: its practice (the diff and the spec before the implementer's account, evidence for every blocking finding) is built into the lens prompts, and `sw-factory skills check` reports whether it is installed for the lens roles.
@@ -126,3 +128,14 @@ Create no work item now: `sw-factory work new` switches the checkout under the r
 ## 7. Report
 
 Tell the caller, and the owner, the verdict with its evidence: the summary's path, the blocking findings (lens, id, severity, location, finding), the follow-ups recorded, the warnings, any lens that ran on its fallback, and any lens that ran without its required reference skill. Then the caller acts on the verdict.
+
+## In the beside layout
+
+The change under review is in the item's targets and the records are in `<records>`, as "In the beside layout" in `../orchestrate/SKILL.md` says. `<start>`, `<head>` and `<item start>` name a commit per target (`<path>@<full sha>, …`), as the task loop records them. Where this skill differs:
+
+- **The starting point** (section 1, step 1): `sw-factory target check <ID>` exits 0, no target has tracked changes (`git -C <path> status --porcelain --untracked-files=no --ignore-submodules=all` prints nothing), each target's `head` in `sw-factory target list <ID>` is its commit in `<head>`, and the records home has no tracked changes.
+- **`panel lenses` and `panel combine`** take no `--start`: they count code lines in each target from the start `targets.yaml` records. Leave `--commit` out of `panel combine` too: it writes each target's HEAD in the summary's `Commit:` line, as `<path>@<sha>, …`, which is what the merge gate checks.
+- **The domain files:** run section 2's `git ls-files` in each target (`git -C <path> ls-files …`) and write each file with its target's path in front.
+- **Render** with `--from-review-md <records>/REVIEW.md`, and give the diff as `--set diff_command="sw-factory target diff <ID> --project <records>"`, with `<records>` written out in full. That prints each target's diff from the start `targets.yaml` records to its HEAD, which is the round's change when the round starts there: a Fix's task, an item's first task, or a whole-change lens in a Feature or an Epic's first milestone. When the round starts later (a later task, an Epic's later milestone, a merge-gate re-review), give instead one `git -C <path> diff <sha>..<sha>` per target, from its commit in `<start>` (`<item start>` for a whole-change lens) to its commit in `<head>`, with each folder written out in full, joined by ` && `. Neither diff needs the `sw-factory/work` exclusion: the records are not in the targets.
+- **Resolve and run** the lenses with `--project <records>`.
+- **Record the round** (section 6) in the records home, naming the commit's paths as orchestrate's section says. The commit moves no target, so `<head>` stays the commit of each target that the merge gate accepts as reviewed.

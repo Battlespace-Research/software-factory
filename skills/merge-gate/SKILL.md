@@ -9,6 +9,8 @@ description: "BSRI software factory: The software factory's last check before th
 
 Checks that what the owner is about to merge is what was reviewed and tested, that it is up to date with the base branch and small enough to review, that the full verify passes, and that one acceptance criterion holds when checked by hand. `sw-factory gate` runs six checks and writes `<work>/merge-gate.md`. You prepare the branch for it, give it the spot-check, and report. **The owner merges**: you don't merge into or push to the base branch (the `main-branch` hard stop), in auto mode too, so what reaches the base stays the owner's call.
 
+A project in the beside layout keeps its records in a git repo of their own and changes the product's repos in place: "In the beside layout", at the end, says where this skill differs.
+
 Uses skills: verification-before-completion
 
 ## Names used below
@@ -98,3 +100,26 @@ Show the owner each failed check, with its detail from `merge-gate.md`, and what
 - **`id-unused-on-base`:** another work item on the base has this id. Its detail names the next free id; renaming the item is the owner's decision.
 - **`verify-full`:** "ask the owner before the full build" means section 4 was skipped. A cited run the gate refused says why (code changed since, or the report does not show a pass on that commit): run the gate without the citation. A failure the change did not cause is handled as the task loop's section 6, step 7 says (F28): the environment broke before any test ran, so run the gate once more on the same commit; or only tests the change cannot reach, or tests on `sw-factory/baseline/flaky-tests.md`, failed, so write a **verify note** `<work>/reviews/gate-verify-<n>.md` whose first line is `VERIFY: PASS`, then the commit's full SHA, each disregarded failure and why the change cannot reach it (the output pasted), add a row per test to `follow-ups.md`, commit it, and run the gate with `--verified-by` that note and `--verified-at` that commit, telling the owner as information. Otherwise it is a defect: find the cause and fix it through the task loop as a new task in `plan.md` (an amendment), then run the gate again.
 - **`spot-check`:** the text was empty; do section 5.
+
+## In the beside layout
+
+The item's code is in its targets and its records are in `<records>`, as "In the beside layout" in `../orchestrate/SKILL.md` says. The gate checks each target against its own base, and the owner merges each target. Where this skill differs:
+
+- **Names.** `<base>` is a target's base as `targets.yaml` records it, and `<base ref>` is `origin/<base>` in that target when the ref exists, otherwise the local `<base>`. Git commands on a target run as `git -C <path> …`.
+- **Ready** (section 1): every target is on `<branch>`; `sw-factory target check <ID>` exits 0.
+- **Up to date** (section 2): fetch, check and merge each target on its own. A target's merge commit has a plain message in the target's style and no trailers, and like every target commit it follows `sw-factory target check <ID> <path> --fix` (task-loop, "In the beside layout"). Step 4's shortcut does not apply: the gate's `reviewed-commit <path>` check wants each target's HEAD to be exactly the commit the panel passed, so a merge in any target is followed by the re-review round. There `<base sha>` is per target, `<start>` is `<path>@<base sha>, …` for every target, and the log entry reads `<last task> started at <path>@<base sha>, … (merge-gate re-review)`.
+- **Commit everything** (section 3): no target has tracked changes (submodule pointers in the root aside), and neither has the records home, since the gate's `records-clean` check fails on any. Commit records by path. A `merge-gate.md` that a run wrote is committed, by path, before you run the gate again.
+- **The full build** (section 4): `builds: ask` on any target (its own setting, else the project's) means asking the owner, once, for all of them. A cited run (`--verified-by`) is a report in the records home that names each target's commit; pass `--verified-at` the `<path>@<sha>, …` value it tested.
+- **Run the gate** (section 6) as `sw-factory gate <ID> --project <records> --spot-check "<criterion: evidence>"`, with the other options as above. Its checks: `base-merged <path>`, `reviewed-commit <path>` and `size-cap <path>` for each target, then `records-clean`, `id-unused-on-base` (no other folder in the records home has this id), `verify-full` (or `verify-full <paths>`, one per command, when targets use different full verify commands; each runs once, from the product root) and `spot-check`.
+- **Record the result** (section 7) in the records home by path, and push no target. On PASS, `<next>` starts `owner merges <branch> into its base in each target, then finish the targets`, followed by what comes after the merge.
+- **The merge** (section 8): show what changed per target (`git -C <path> diff --stat <base ref>...HEAD`) and give the owner these commands for each target. The owner merges and pushes, and the product's own automation updates the root's submodule pointers.
+
+  ```text
+  git -C <path> switch <base>
+  git -C <path> pull --ff-only
+  git -C <path> merge --no-ff <branch>
+  git -C <path> push origin <base>
+  ```
+
+  When the owner says it is merged, check each target: after `git -C <path> fetch origin`, `git -C <path> merge-base --is-ancestor <branch> <base ref>` exits 0. Then run `sw-factory target finish <ID> <PATH>` for each target, which switches it back to its base; add `--delete-branch`, which deletes the merged local branch, only if the owner agrees. After an Epic milestone, keep the targets on `<branch>` for the next milestone and finish them after the last one.
+- **A FAIL** (section 9) names the target in each per-target check. `records-clean`: commit the records home's changes by path and run the gate again. `size-cap <path>`: count that target's lines with `git -C <path> diff --numstat <base ref>...HEAD`.

@@ -7,7 +7,7 @@ description: "BSRI software factory: Set up a project repository for the BSRI so
 
 > **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first (it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, propose it in one line and keep to the default until the owner agrees.
 
-Sets a project up for the factory: `sw-factory.yaml`, `REVIEW.md`, the `sw-factory/` folders and a short factory section in `CLAUDE.md`/`AGENTS.md`. It runs once per project, on its own branch, and nothing is committed until the owner has reviewed the result and approved it in chat.
+Sets a project up for the factory: `sw-factory.yaml`, `REVIEW.md`, `TAILORING.md` (the project's saved departures from the defaults, empty at first), the `sw-factory/` folders and a short factory section in `CLAUDE.md`/`AGENTS.md`. It runs once per project, on its own branch, and nothing is committed until the owner has reviewed the result and approved it in chat. In the beside layout the same files go in a git repo of their own and nothing goes into the product: "In the beside layout", at the end, says where the steps differ.
 
 The project's own rules win over factory defaults. Every conflict is shown to the owner and settled in `sw-factory.yaml`; the owner approving `sw-factory.yaml` is the explicit request such rules ask for.
 
@@ -30,7 +30,7 @@ Two names below depend on the host you run in:
 ## 1. Check the starting point
 
 1. Run `sw-factory --version`. If the command is not found, stop: the owner installs the CLI first (`pip install -e <factory checkout>/tools`, as the factory's install guide says).
-2. Work from the repository root (`git rev-parse --show-toplevel`). If `sw-factory.yaml` is already there, the project is set up: run `sw-factory config check --project .`, report the result, and stop. Changes after setup are edits to `sw-factory.yaml` agreed with the owner, never a second setup.
+2. Work from the repository root (`git rev-parse --show-toplevel`). If `sw-factory.yaml` is already there, or `.sw-factory/sw-factory.yaml` (a project set up in the beside layout), the project is set up: run `sw-factory config check --project .` (`--project .sw-factory` for the beside one), report the result, and stop. Changes after setup are edits to `sw-factory.yaml` agreed with the owner, never a second setup.
 3. Start from a clean tree: `git status --porcelain --untracked-files=no` prints nothing, so setup's branch and commit hold only setup's files. If it lists files, show them to the owner and ask what to do; they commit or set aside their own work.
 
 ## 2. Read the project's rules
@@ -46,13 +46,14 @@ Read `AGENTS.md` and `CLAUDE.md` at the root (and the files they point to), `CON
 
 One question per message, in this order. Explain each setting in a sentence when the owner may not know it.
 
-1. **Quick verify command.** Builds and tests what one task touched; run at every task; must fit a Fix inside one session; exits non-zero on failure and prints totals.
-2. **Full verify command.** The whole build and test suite; run once per work item at the merge gate, and at Epic milestone demos (a task's tester runs the quick verify and the task's own acceptance check). Tests the owner already knows to be flaky go in `sw-factory/baseline/flaky-tests.md`, each with the Fix item that will make it reliable. Its exit code is the verdict. Ask whether the full suite passes on the base branch today. If it does not, each known failure goes in `sw-factory/baseline/expected-failures.md` (with the base commit where it fails and why), and the command must exit 0 when only those fail; agree with the owner how (often a small wrapper script the owner adds).
-3. **Approvers.** Who may approve a checkpoint in chat, written exactly as each name will be used; default: the owner.
-4. **Branching.** `per-item` (one branch `sw-factory/<ID>-<slug>` per work item; the default) or `single` (all work on one branch the owner names, by default not the base branch, one item at a time; for projects whose rules forbid extra branches).
-5. **Build policy.** `allow` (the factory runs the full build when the plan says so) or `ask` (it asks the owner before each full run; for projects whose rules restrict builds).
-6. **CI, if the project has it** (optional; F36). Which pushes should run CI: every push, or only some by track (for example `[skip ci]` on tweaks, Fixes, task closes and document-only commits, and CI on the push that closes a Feature or Epic). Record the owner's choice as a comment line in the settled block at the top of `sw-factory.yaml` (section 6), such as `#   CI: [skip ci] on tweaks, Fixes, task closes and documents; CI when a Feature or Epic closes`; with no answer, every push runs CI as before.
-7. **The remaining defaults, in one confirmation.** The project's name, the base branch, and the mode: `review` (stop for the owner at intent, spec, plan, each milestone demo and the merge; the default) or `auto` (write a note and carry on; hard stops still halt).
+1. **Layout.** `in-repo` (the factory's settings and records live in this repo and are committed with it; the default) or `beside` (they live in a git repo of their own, `.sw-factory/` in the product folder, which the product never tracks, so nothing of the factory lands in the product). Propose `beside` when the product is shared with people who don't use the factory. With `beside`, follow "In the beside layout" below from here on.
+2. **Quick verify command.** Builds and tests what one task touched; run at every task; must fit a Fix inside one session; exits non-zero on failure and prints totals.
+3. **Full verify command.** The whole build and test suite; run once per work item at the merge gate, and at Epic milestone demos (a task's tester runs the quick verify and the task's own acceptance check). Tests the owner already knows to be flaky go in `sw-factory/baseline/flaky-tests.md`, each with the Fix item that will make it reliable. Its exit code is the verdict. Ask whether the full suite passes on the base branch today. If it does not, each known failure goes in `sw-factory/baseline/expected-failures.md` (with the base commit where it fails and why), and the command must exit 0 when only those fail; agree with the owner how (often a small wrapper script the owner adds).
+4. **Approvers.** Who may approve a checkpoint in chat, written exactly as each name will be used; default: the owner.
+5. **Branching.** `per-item` (one branch `sw-factory/<ID>-<slug>` per work item; the default) or `single` (all work on one branch the owner names, by default not the base branch, one item at a time; for projects whose rules forbid extra branches).
+6. **Build policy.** `allow` (the factory runs the full build when the plan says so) or `ask` (it asks the owner before each full run; for projects whose rules restrict builds).
+7. **CI, if the project has it** (optional; F36). Which pushes should run CI: every push, or only some by track (for example `[skip ci]` on tweaks, Fixes, task closes and document-only commits, and CI on the push that closes a Feature or Epic). Record the owner's choice as a comment line in the settled block at the top of `sw-factory.yaml` (section 6), such as `#   CI: [skip ci] on tweaks, Fixes, task closes and documents; CI when a Feature or Epic closes`; with no answer, every push runs CI as before.
+8. **The remaining defaults, in one confirmation.** The project's name, the base branch, and the mode: `review` (stop for the owner at intent, spec, plan, each milestone demo and the merge; the default) or `auto` (write a note and carry on; hard stops still halt).
 
 ## 4. Choose the branch
 
@@ -124,5 +125,16 @@ Present each draft to the owner (one at a time) and apply their changes.
    ```
 
    Add your host's own co-author line at the end if it uses one.
-5. Stage only what setup made and what you edited: `git add -- sw-factory.yaml REVIEW.md sw-factory` plus each of `CLAUDE.md`, `AGENTS.md` and `.gitignore` that setup listed as created or updated. Check `git status` shows nothing else staged, then `git commit -F <the message file>` and delete the message file.
+5. Stage only what setup made and what you edited: `git add -- sw-factory.yaml REVIEW.md TAILORING.md sw-factory` plus each of `CLAUDE.md`, `AGENTS.md` and `.gitignore` that setup listed as created or updated. Check `git status` shows nothing else staged, then `git commit -F <the message file>` and delete the message file.
 6. Push the setup branch only if the owner asks (not the base branch, which the owner moves). With `per-item` branching, tell the owner to merge it into the base branch before the first work item is triaged: work-item branches are cut from the base branch and need `sw-factory.yaml` there.
+
+## In the beside layout
+
+With the layout `beside`, setup writes every factory file into a records folder that is its own git repo, with one branch, `main`, and no remote. It adds that folder to the product's local exclude file and writes nothing else into the product: no `CLAUDE.md`/`AGENTS.md` section, no `.gitignore` line, no branch. `<records>` below is that folder. Where the steps above differ:
+
+- **Keep the default folder,** `.sw-factory/` in the product root: the commands find the records from the product's folders only under that name.
+- **No clean tree and no setup branch** (section 1, step 3 and section 4): setup commits nothing in the product, so the owner's uncommitted changes there can stay.
+- **The interview** (section 3): leave out branching (every work item gets a local branch in each product repo it changes) and CI (the factory pushes nothing in this layout). The verify commands, base branch and build policy you ask for are the project's fallbacks. Don't ask about each product repo now: intake proposes a repo's own settings (`targets:` in `sw-factory.yaml`) the first time a work item changes it. A product rule against extra branches still goes to the owner (section 6): this layout needs one local branch per work item in each repo it changes, which the owner merges.
+- **Run setup** (section 5) with `--layout beside` added and `--branching` and `--work-branch` left out. `created` lists the records folder's files; `updated` lists only the exclude file.
+- **Settle and check** (sections 6 to 8) in the records folder's `sw-factory.yaml` and `REVIEW.md`. Wherever a step passes `--project .`, pass `--project <records>`.
+- **Commit** (section 9) in the records folder, once the owner approves. Show them `git -C <records> status`, and `git status` in the product, which lists nothing new. Then `git -C <records> add -- sw-factory.yaml REVIEW.md TAILORING.md sw-factory` and `git -C <records> commit -F <the message file> -- sw-factory.yaml REVIEW.md TAILORING.md sw-factory`, with the same message. Nothing is pushed or merged: work items open on the records folder's `main`.

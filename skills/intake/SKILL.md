@@ -9,11 +9,13 @@ description: "BSRI software factory: Size a new piece of work for the software f
 
 Puts incoming work in the smallest track that fits, records why, and opens its work item: an id (`FIX-<n>`, `FEA-<n>`, `EPIC-<n>`), a branch and a folder under `sw-factory/work/`. A Fix leaves triage with a confirmed ticket; every item then goes to the `orchestrate` skill.
 
+A project in the beside layout keeps its records in a git repo of their own and changes the product's repos in place: "In the beside layout", at the end, says where this skill differs.
+
 Uses skills: grilling, research
 
 ## Before you start
 
-- The project is set up when `sw-factory.yaml` is at the repository root. If it is not, tell the owner and go no further: the commands below need it, and setting a project up (the `setup-project` skill) starts only when the owner asks for it.
+- The project is set up when `sw-factory.yaml` is at the repository root, or in `.sw-factory/` there (the beside layout). If it is not, tell the owner and go no further: the commands below need it, and setting a project up (the `setup-project` skill) starts only when the owner asks for it.
 - Ask the owner **one question per message**, in the grilling skill's style, so each answer can shape the next question.
 - `<vendor>` below is `claude` in Claude Code and `openai` in Codex (CLI or the ChatGPT app).
 
@@ -93,3 +95,14 @@ When the work outgrows its track (found here, or by `orchestrate`), tell the own
 1. Commit any work on the old item, then open the new item at the bigger track (sections 3 and 4). Its triage note starts "Stepped up from <old ID>: <why>".
 2. Carry forward what still holds: read the old files without switching, with `git show <old branch>:sw-factory/work/<old ID>-<old slug>/ticket.md` (or `intent.md`), and use them in the new item's intent, naming the old id. Commit.
 3. Switch to the old item's branch, run `sw-factory work set-status <old ID> --stage close --state "stepped up" --next "none: continues as <new ID>" --note "Stepped up to <new ID>: <why>"`, commit, push it under the push rule (step 4.7), and switch back to the new item's branch. The old id is never reused, and no id is renumbered.
+
+## In the beside layout
+
+The records live in the records home, `<records>`, and the work happens in place in the product's own repos, the item's **targets**. "In the beside layout" in `../orchestrate/SKILL.md` gives the names and how records-home and target commits are made. Where this skill differs:
+
+- **Name the targets** while you learn what the work touches (section 1): each repo it changes, by its path from the product root (`.` for the root repo, `plugins/radio` for a submodule). Most items have one. A Fix or a Feature may have two or more: "one repository" in section 2 is a default here, so changing several repos does not by itself make work an Epic.
+- **A target not yet under `targets:`** in `sw-factory.yaml` is set up on first use. Look up, in that repo, its verify commands (solution and test projects, CI files; written to run from the product root), its base (`git -C <path> symbolic-ref --short refs/remotes/origin/HEAD`) and where design notes go (its documentation folders). Propose them in one question, then offer to save them under `targets:` (`<path>:` with `base_branch`, `verify: {quick, full}`, `builds`, `design_notes`) and commit that in the records home by path. If the target's full suite fails on its base today, its known failures go in the records home's `sw-factory/baseline/expected-failures.md`, under a `## <target path>` heading.
+- **Open the item** (section 4). Steps 1 to 3 and step 7 don't apply: the records home has no item branch and no remote, and `sw-factory work new` holds a lock so two sessions never get the same id. It opens the item on the records home's `main` and prints `"branch": null`. Then run `sw-factory target start <ID> <PATH>` for each target: it cuts `<branch>` from the target's base, switches the target to it in place and records it in `<folder>/targets.yaml`. It refuses a target with tracked changes: show them to the owner, who commits them or sets them aside (`--allow-dirty` carries them onto the item's branch, only when the owner says they belong to this item). It also refuses a target on another item's branch: a target holds one item at a time, so this item waits; tell the owner, and give step 5 the state `waiting for <path>`. Step 6 commits `<folder>/progress.md` and `<folder>/targets.yaml` in the records home, naming both paths. The ticket's commits and the stepping-up commits are made the same way, and nothing is pushed.
+- **Queued** (section 6): `sw-factory target finish <ID> <PATH>` puts each target back on its base; the item's branch stays as its place in the queue.
+- **Stepping up:** read the old item's files where they are (every item sits on the records home's `main`). Finish its targets (`sw-factory target finish <old ID> <PATH>`) before you start them for the new item; whether to carry over commits on the old item's branch is the owner's call.
+- **A tweak** (section 2a) changes the target in place, on whatever branch it has checked out, usually its base; steps 1 to 5 stay as they are. Step 6 differs: after the owner's OK, commit with a plain message in the target's style and no trailer, staging by path (`git -C <path> add -- <files>`, then `git -C <path> commit -m "<subject>" -- <files>`), never a submodule pointer in the root repo. Don't push: the owner pushes. Then log the tweak in the records home: a row in `sw-factory/tweaks.md` (date, target, short SHA, what changed, the owner's request; create the file with that table if it is missing), committed by path with the `Factory-Role: implementer` trailer.
