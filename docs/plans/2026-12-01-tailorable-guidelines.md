@@ -33,6 +33,7 @@
 3. **Detached HEAD** in the records home (`work new`) or a target (`target start`) must stop with a message, never commit on a detached HEAD. Tests in Tasks 3 and 4.
 4. **The owner's untracked files and the root's submodule pointer changes** must not block `target start`; only tracked-file changes do. Test in Task 4.
 5. **Commands run from anywhere in the project** (product root, a target subfolder, inside the records home's work folder) find the same project. Tests in Task 2.
+6. **Several sessions at once on one project** (the owner runs many sessions, each orchestrating items with subagents, all in the same product checkout and records home): two `work new` calls must not get the same id; one session's records commit must not sweep in another session's staged files; no session may switch a target away from another item's branch. Tests in Tasks 3 and 4.
 
 ---
 
@@ -108,7 +109,7 @@ Expected: rc=1; the new tests fail (`ImportError`/`AttributeError` for the new n
 
 - [ ] **Step 3: Implement**
 
-In `load_project_config`, keep collecting `problems` (errors) and add a `warnings` list; move to `warnings` exactly: approvers missing/empty, `verify.quick`/`verify.full` missing, `work_branch` missing with `single`, `work_branch == base_branch` with `single`. Validate `layout` against `LAYOUTS`, `targets` as a mapping of normalized path → mapping (unknown keys inside a target ignored, like top-level keys), each target's `builds` against `BUILDS`, `branch_prefix` non-empty string ending in `/`, `review.sandbox_check` bool. `_check_review_md` returns `ConfigCheck`: load errors as errors; `ReviewConfig.warnings` and `check_panel_vendor_mix` results as warnings. `_cmd_config_check` prints each warning as `warning: <text>`, each error as before; exit 1 only on errors, else prints `config ok` and returns 0. Add the new keys to `templates/project/sw-factory.yaml` with one comment line each (`layout: {{layout}}`; `product_root` "used only with layout: beside"; `branch_prefix: "sw-factory/"`; `targets: {}`; `review.sandbox_check: true`).
+In `load_project_config`, keep collecting `problems` (errors) and add a `warnings` list; move to `warnings` exactly: approvers missing/empty, `verify.quick`/`verify.full` missing, `work_branch` missing with `single`, `work_branch == base_branch` with `single`. Validate `layout` against `LAYOUTS`, `targets` as a mapping of normalized path → mapping (unknown keys inside a target ignored, like top-level keys), each target's `builds` against `BUILDS`, `branch_prefix` non-empty string ending in `/`, `review.sandbox_check` bool. `_check_review_md` returns `ConfigCheck`: load errors as errors; `ReviewConfig.warnings` and `check_panel_vendor_mix` results as warnings. `_cmd_config_check` prints each warning as `warning: <text>`, each error as before; exit 1 only on errors, else prints `config ok` and returns 0. With `verify_full` now optional, the in-repo gate's `verify-full` check fails with "no full verify command is set" when it is `None` (when it would run it), instead of passing `None` to `subprocess.run`; test it as `test_gate_verify_full_unset_fails_the_check` in `test_mergegate.py`. Add the new keys to `templates/project/sw-factory.yaml` with one comment line each (`layout: {{layout}}`; `product_root` "used only with layout: beside"; `branch_prefix: "sw-factory/"`; `targets: {}`; `review.sandbox_check: true`).
 
 - [ ] **Step 4: Update existing tests whose behaviour changed on purpose**
 
@@ -174,6 +175,7 @@ def test_approve_and_gate_take_project_option():  # parser accepts --project for
   - `WorkItem.warnings: list[str] = field(default_factory=list)`
   - `approve` JSON output: `{"path": ..., "warnings": [...]}`; `work new` JSON gains `"warnings"`
   - Beside layout: `create_work_item` commits on the records repo's current branch, cuts no branch, returns `branch=None`.
+  - Beside layout, for several sessions at once: `create_work_item` holds a lock from id allocation to commit. The lock file is the path `git rev-parse --git-path sw-factory-work.lock` names (resolved against the records repo), created with `os.open(..., O_CREAT | O_EXCL)` and removed in a `finally`. It waits up to `LOCK_TIMEOUT_S = 30` seconds (module constant, polling every 0.2 s) for another holder, then raises `GitError` naming the lock file and saying to delete it if no other session is running. It commits with a pathspec (`git commit -m <msg> -- <item folder>`) so files another session has staged are neither committed nor unstaged.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -189,6 +191,9 @@ def test_beside_work_item_commits_on_the_records_branch(records_repo, cfg_beside
     assert item.branch is None and current_branch(records_repo) == "main"
     assert run_git(records_repo, "log", "-1", "--format=%s") == f"{item.id}: open work item"
 def test_beside_ids_count_items_already_in_the_records(records_repo, cfg_beside):  # second fix gets FIX-2
+def test_beside_work_new_waits_for_the_lock(records_repo, cfg_beside, monkeypatch):  # lock file present, LOCK_TIMEOUT_S patched to 0.3 -> GitError naming the lock; no folder, no commit
+def test_beside_lock_released_after_failure(records_repo, cfg_beside):  # a failing commit leaves no lock file; the next work new succeeds
+def test_beside_commit_leaves_other_staged_files_alone(records_repo, cfg_beside):  # stage other.md first; after work new it is still staged and not in the item's commit
 ```
 
 (`cfg_beside` fixture in `conftest.py`: `dataclasses.replace(cfg, layout="beside")`; `records_repo` = `make_git_repo(..., with_origin=False)`.)
@@ -226,6 +231,7 @@ def test_beside_ids_count_items_already_in_the_records(records_repo, cfg_beside)
 Behaviour that the tests pin:
 - `start_target`: the target folder must be a repo top (`git rev-parse --show-toplevel` resolves to it). Tracked changes (`git status --porcelain --untracked-files=no --ignore-submodules=all`) refuse with a `GitError` that lists them and says to commit or set them aside, unless `allow_dirty`. Detached HEAD is not a refusal here: starting switches away from it. Branch = `f"{cfg.branch_prefix}{item.id}-{item.slug}"`; existing branch → `git switch`; else `git switch -c <branch> <base>`, using `origin/<base>` when the local base is missing. `start` = HEAD after the switch for a new branch, or the stored entry's `start` for an existing one. The entry is written to `targets.yaml` (replacing one with the same path).
 - `check_target`: on the branch → ok. Otherwise `stray` = `git rev-list <branch>..HEAD` (up to 20, newest first) and, with `fix`, `git switch <branch>` (a `GitError` from git is reported in `detail`, `ok=False`). Stray commits are listed, never applied.
+- Another item's branch (several sessions share the checkout; one item per target at a time): a branch that starts with the branch prefix and is not this item's. `start_target` refuses with a `GitError` naming that branch and saying to finish or set that item aside first (the target stays where it is). `check_target(fix=True)` never switches away from such a branch: it returns `ok=False` with the branch in `detail`. `check_target` takes the prefix from the stored entry's branch (its value with the trailing `<ID>-<slug>` removed).
 - `finish_target`: switches to the entry's base; with `delete_branch`, `git branch -d` (git refuses an unmerged branch; that error propagates).
 - No function commits or pushes.
 
@@ -247,6 +253,8 @@ def test_start_existing_branch_keeps_start(...)
 def test_check_on_branch_is_ok(...)
 def test_check_detached_fix_switches_back(...):  # git switch --detach; check(fix=True).ok and current_branch == branch
 def test_check_lists_stray_commits_without_applying(...)
+def test_start_refuses_a_target_on_another_items_branch(...):  # radio on sw-factory/FIX-2-other: GitError names it, still on that branch
+def test_check_fix_leaves_another_items_branch_alone(...):  # after start, switch radio to sw-factory/FIX-2-other by hand: check(fix=True).ok is False, still on FIX-2-other
 def test_finish_returns_to_base_and_deletes_merged_branch(...)
 def test_finish_keeps_unmerged_branch(...):  # GitError, branch still there
 def test_diff_has_a_section_per_target(...)
@@ -409,7 +417,7 @@ def test_skill_descriptions_start_only_on_request(): ...  # no description conta
 
 **Files:** Modify `skills/setup-project/SKILL.md`, `skills/intake/SKILL.md`, `skills/orchestrate/SKILL.md`, `skills/task-loop/SKILL.md`, `skills/review-panel/SKILL.md`, `skills/merge-gate/SKILL.md`, `prompts/tester-brief.md`, `templates/work/feature/plan.md`, `templates/work/epic/plan.md`; Test `tools/tests/test_skills_lint.py` (existing checks)
 
-Each skill gets a short "In the beside layout" subsection where its procedure differs (§5.2–§5.7, §5.9):
+Each skill gets a short "In the beside layout" subsection where its procedure differs (§5.2–§5.7, §5.9). Several sessions may share one records home and one product checkout, so every records-home commit a skill makes names its paths (`git commit -m "…" -- <paths>`), never a bare `git commit` after `git add`; and `orchestrate` says in one line that sessions can run different items at once, each target holding one item at a time.
 - [ ] **setup-project:** ask in-repo or beside (propose beside when the product is shared with people who don't use the factory); `sw-factory setup --layout beside`; no setup branch; the first commit is in the records home after approval; propose per-target settings later, at first use.
 - [ ] **intake:** name the targets (paths from the product root, `.` for the root repo); first use of a target: look up its verify commands, base and design-note place, propose, ask once, offer to save under `targets:`; `sw-factory target start <ID> <PATH>` per target after the item opens; one item per target at a time; "Feature = one repository" is a default. Known failures are kept per target in the records home's `sw-factory/baseline/expected-failures.md`, under a `## <target path>` heading each. **Tweak lane:** in place on the target's current branch, show diff and check, commit with a plain message after the owner's OK, never push, log the tweak in the records home.
 - [ ] **task-loop:** before every target commit run `sw-factory target check <ID> <PATH> --fix` and log any recovery; stray commits are shown to the owner, never cherry-picked without their OK. Target commits: plain message in the target's style, staged by path, never a submodule pointer in the root, no trailers. The vendor that wrote a task is read from the `Factory-Model` trailer of the records-home commit that logs it. Tester commit list: `base..HEAD` per target.
@@ -422,7 +430,7 @@ Each skill gets a short "In the beside layout" subsection where its procedure di
 
 ### Task 10: Docs, decisions and version 0.6.0
 
-**Files:** `README.md`, `docs/guide/install.md`, `docs/guide/using-the-factory.md`, `docs/guide/reference.md`, `docs/decisions.md`, `docs/specs/2026-10-20-software-factory-design.md` (status line and §14 pointer only), `tools/swfactory/__init__.py`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `tools/tests/test_config.py:630,696`
+**Files:** `README.md`, `docs/guide/install.md`, `docs/guide/using-the-factory.md`, `docs/guide/reference.md`, `docs/decisions.md`, `docs/specs/2026-10-20-software-factory-design.md` (status line and §14 pointer only), `tools/swfactory/__init__.py`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `tools/tests/test_config.py` (the two `"0.5.0"` version assertions; find them with grep, since earlier tasks move the lines)
 
 - [ ] **Step 1:** Version to `0.6.0` in the three version files; update the two version assertions; run them and see them pass.
 - [ ] **Step 2:** Append decision rows F38–F47 (one line each, `Owner` or `Claude's call` as the spec marks them): F38 defaults not rules (supersedes F04's audience and "staying inside the factory"); F39 records beside the project; F40 tailoring file and the save-as-default question; F41 targets worked in place with the branch check; F42 the root repo is a target, never its submodule pointers; F43 plain product commits, trailers only in the records; F44 Feature design notes in the product; F45 the command warns on rule departures; F46 tweaks in place on the current branch; F47 skills start only when asked, hooks dropped from the roadmap. The last row says "Version 0.6.0 carries F38 to F47".
