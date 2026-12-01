@@ -186,7 +186,7 @@
     <div class="figure-head">
       <span class="fig-num">Figure 1</span>
       <h2>Six stages, one loop</h2>
-      <p class="caption">Each stage ends by committing a file, and that commit starts the next stage. A person signs off at every stage. The loop closes when monitoring or a lesson turns into new intent.</p>
+      <p class="caption">Each stage ends by committing a file, and that commit starts the next stage. A person signs off at each stage by default: every step is a default that the project's <code>TAILORING.md</code> or your word in chat can bend. The loop closes when monitoring or a lesson turns into new intent.</p>
     </div>
     <div class="diagram-container">
       <svg viewBox="0 0 1280 468" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sf-lifecycle-title sf-lifecycle-desc">
@@ -739,10 +739,9 @@
       <h2>Still to decide</h2>
     </div>
     <ol class="questions">
-      <li><div><strong>Track thresholds.</strong><p>Proposed in the design (section 8.3): a Fix is one session and one task; a Feature is up to about five tasks; anything with milestones or crossing repos is an Epic. Awaiting your review.</p></div></li>
+      <li><div><strong>Track thresholds.</strong><p>Proposed in the design (section 8.3): a Fix is one session and one task; a Feature is up to about five tasks; anything with milestones or crossing repos is an Epic. Awaiting your review. (With the records beside the project, a Fix or Feature may change several repos without becoming an Epic, F41.)</p></div></li>
       <li><div><strong>Packaging.</strong><p>Proposed in the design (section 6.1): one plugin with a Claude Code manifest and a Codex manifest sharing one skills folder, as other dual-host plugins already do.</p></div></li>
       <li><div><strong>Pilot project (deferred).</strong><p>A first real project, chosen later. Version 1 is set up and documented first.</p></div></li>
-      <li><div><strong>Hooks that enforce rules (parked).</strong><p>Which rules block outright and which ask you; Codex hooks cannot ask yet.</p></div></li>
     </ol>
   </section>
 
@@ -794,6 +793,16 @@
           <tr><td class="mono">F35</td><td>A store or client with requests in flight lists its inputs and timing cases, with a test for each.</td><td class="mono">2026-11-30</td></tr>
           <tr><td class="mono">F36</td><td>CI etiquette: read a run at most every 10 minutes, rerun it whole, and CI by track if the project chooses.</td><td class="mono">2026-11-30</td></tr>
           <tr><td class="mono">F37</td><td>A Feature's plan gets a document review against its spec before the owner's plan checkpoint. Version 0.5.0.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F38</td><td>Defaults, not rules: every step in the skills is a default with its reason, and the project's <code>TAILORING.md</code> and the owner's word in chat win. The owner's change is made at once and logged; an agent's is proposed first. Supersedes F04's audience and F30's "the work waits".</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F39</td><td>Records beside the project: the <code>beside</code> layout keeps every factory file in a records home, <code>.sw-factory/</code>, a git repo of its own that the product never tracks. Several sessions can share it.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F40</td><td><code>TAILORING.md</code> holds the project's saved departures from the defaults; when a change looks worth repeating, the factory asks once whether to keep it as the project's default.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F41</td><td>Targets: a work item changes the product's repos in place, each on a local <code>sw-factory/&lt;ID&gt;-&lt;slug&gt;</code> branch, through <code>sw-factory target</code>; a branch check before every commit, one item per target, and the factory never pushes a target.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F42</td><td>The product's root repo is a target like any other; the factory never commits a submodule pointer.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F43</td><td>With the records beside the project, product commits have plain messages in the repo's own style; the <code>Factory-*</code> trailers stay on the records home's commits.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F44</td><td>With the records beside the project, a Feature's last task writes its design note, condensed from the approved spec, into each product repo's documentation.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F45</td><td>The command warns on rule departures instead of refusing; genuine errors still fail, and verdict exit codes are unchanged. <code>review.sandbox_check</code> can turn off the reviewer sandbox check.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F46</td><td>With the records beside the project, a tweak is made in place on the current branch, committed with a plain message after the owner's OK, not pushed, and logged in the records home.</td><td class="mono">2026-12-01</td></tr>
+          <tr><td class="mono">F47</td><td>Skills start only when the owner asks for the factory; hooks that enforce rules leave the roadmap. Version 0.6.0.</td><td class="mono">2026-12-01</td></tr>
         </tbody>
       </table>
     </div>
