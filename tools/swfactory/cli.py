@@ -34,7 +34,6 @@ from swfactory.config import (
     load_project_config,
     load_role_table,
     load_skills_registry,
-    normalize_target_path,
 )
 from swfactory.gitutil import GitError
 from swfactory.mergegate import run_gate, run_gate_beside, write_gate_report
@@ -68,6 +67,7 @@ from swfactory.targets import (
     check_target,
     finish_target,
     read_targets,
+    resolve_target_path,
     start_target,
     target_diff,
     target_folder,
@@ -402,7 +402,7 @@ def _cmd_target_start(args: argparse.Namespace) -> int:
 def _cmd_target_check(args: argparse.Namespace) -> int:
     try:
         paths, item = _target_item(args)
-        wanted = [normalize_target_path(args.path)] if args.path else [s.path for s in read_targets(item.path)]
+        wanted = [args.path] if args.path else [s.path for s in read_targets(item.path)]
         results = [check_target(paths, item, path, args.fix) for path in wanted]
     except (ValueError, OSError, GitError) as err:
         return _print_problems([str(err)])
@@ -413,10 +413,11 @@ def _cmd_target_check(args: argparse.Namespace) -> int:
 def _cmd_target_finish(args: argparse.Namespace) -> int:
     try:
         paths, item = _target_item(args)
-        on = finish_target(paths, item, args.path, args.delete_branch)
+        path = resolve_target_path(paths.root, args.path)
+        on = finish_target(paths, item, path, args.delete_branch)
     except (ValueError, OSError, GitError) as err:
         return _print_problems([str(err)])
-    print(json.dumps({"id": item.id, "path": normalize_target_path(args.path), "on": on}, indent=2))
+    print(json.dumps({"id": item.id, "path": path, "on": on}, indent=2))
     return 0
 
 

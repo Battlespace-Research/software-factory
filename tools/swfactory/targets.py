@@ -2,7 +2,8 @@
 
 A target is the product root repo (path ``.``) or any repo below it, such as a submodule. Nothing here commits,
 pushes, stashes or discards in a target; several sessions share one checkout, so a target is never switched away
-from another item's branch.
+from another item's branch. Every switch runs with ``submodule.recurse=false``: with the owner's git config saying
+``true``, a switch of the root repo would move every submodule (another item's target among them) to a detached HEAD.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from swfactory.config import ProjectConfig, TargetConfig, normalize_target_path
+from swfactory.config import ProjectConfig, TargetConfig, leaves_root, local_branch_name, normalize_target_path
 from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import ProjectPaths
 from swfactory.workitems import WorkItem
@@ -33,7 +34,9 @@ class TargetState:
 
 @dataclass
 class TargetCheck:
-    """The result of checking one target: ``on`` is the branch checked out afterwards (None when detached)."""
+    """The result of checking one target: ``on`` is the branch checked out afterwards (None when detached), and
+    ``stray`` holds ``<short sha> <subject>`` of each commit on the HEAD it found that the branch and every remote
+    branch lack."""
 
     path: str
     ok: bool
@@ -81,12 +84,29 @@ def default_base(repo: Path, cfg: ProjectConfig, path: str) -> str:
     """The target's base branch: its setting, else the branch ``origin/HEAD`` names, else the project's."""
     own = target_settings(cfg, path).base_branch
     if own:
-        return own
+        return local_branch_name(own)
     try:
         named = run_git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     except GitError:
-        return cfg.base_branch
-    return named.removeprefix("origin/") or cfg.base_branch
+        named = ""
+    return named.removeprefix("origin/") or local_branch_name(cfg.base_branch)
+
+
+def resolve_target_path(root: Path, path: str) -> str:
+    """A target path as ``targets.yaml`` and ``targets:`` key it: relative to the product root, posix, normalized
+    (``.`` for the root repo). An absolute path inside the product root becomes its relative path; an absolute path
+    outside it, or a relative one that leaves it, raises ``ValueError`` naming the path."""
+    text = path.strip()
+    if Path(text).is_absolute() or text.replace("\\", "/").startswith("/"):
+        try:
+            relative = Path(text).resolve().relative_to(Path(root).resolve())
+        except ValueError:
+            raise ValueError(f"target path '{path}' is outside the product root {root}") from None
+        return normalize_target_path(relative.as_posix())
+    normal = normalize_target_path(text)
+    if not text or leaves_root(normal):
+        raise ValueError(f"target path '{path}' is not inside the product root; give it relative to {root}")
+    return normal
 
 
 def target_folder(paths: ProjectPaths, path: str) -> Path:
@@ -111,13 +131,32 @@ def _prefix(item: WorkItem, branch: str) -> str:
     return branch.removesuffix(f"{item.id}-{item.slug}")
 
 
+def _switch(folder: Path, *args: str) -> None:
+    """``git switch <args>`` in the target only, whatever ``submodule.recurse`` the owner's git config sets."""
+    run_git(folder, "-c", "submodule.recurse=false", "switch", *args)
+
+
+def _stray(folder: Path, branch: str) -> list[str]:
+    """``<short sha> <subject>`` of each commit on HEAD that ``branch`` lacks and no remote branch has (newest first):
+    the commits made while the target was away from the branch. Commits already on a remote are others' work, such
+    as the ones a reset to a newer recorded commit leaves HEAD on."""
+    listing = run_git(
+        folder, "log", f"--max-count={_STRAY_LIMIT}", "--format=%H %s", f"{branch}..HEAD", "--not", "--remotes"
+    )
+    return [f"{sha[:_SHORT]} {subject}" for sha, _, subject in (line.partition(" ") for line in listing.splitlines())]
+
+
 def _foreign(branch: str | None, prefix: str, own: str) -> bool:
     """Whether ``branch`` is another work item's branch: it carries the prefix and is not ``own``."""
     return bool(branch and prefix and branch.startswith(prefix) and branch != own)
 
 
 def tracked_changes(repo: Path) -> list[str]:
-    out = run_git(repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+    """``git status --porcelain`` lines of tracked files with changes, submodule pointers aside. Read-only: a plain
+    ``git status`` may take ``index.lock`` to refresh the index while another session commits."""
+    out = run_git(
+        repo, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"
+    )
     return [line for line in out.splitlines() if line.strip()]
 
 
@@ -125,7 +164,7 @@ def start_target(
     paths: ProjectPaths, cfg: ProjectConfig, item: WorkItem, path: str, allow_dirty: bool = False
 ) -> TargetState:
     """Switch the target to the item's branch (cutting it from the base when new) and record it in targets.yaml."""
-    path = normalize_target_path(path)
+    path = resolve_target_path(paths.root, path)
     folder = target_folder(paths, path)
     _require_repo_top(folder, path)
     branch = f"{cfg.branch_prefix}{item.id}-{item.slug}"
@@ -144,10 +183,10 @@ def start_target(
                 f"(or pass --allow-dirty to carry them over):\n" + "\n".join(changes)
             )
         if ref_exists(folder, f"refs/heads/{branch}"):
-            run_git(folder, "switch", branch)
+            _switch(folder, branch)
         else:
             source = base if ref_exists(folder, f"refs/heads/{base}") else f"origin/{base}"
-            run_git(folder, "switch", "-c", branch, source)
+            _switch(folder, "-c", branch, source)
             stored = None
     if stored is not None:
         start = stored.start
@@ -163,7 +202,7 @@ def start_target(
 
 def check_target(paths: ProjectPaths, item: WorkItem, path: str, fix: bool = False) -> TargetCheck:
     """Whether the target is on the item's branch; with ``fix``, switch it back (never off another item's branch)."""
-    path = normalize_target_path(path)
+    path = resolve_target_path(paths.root, path)
     state = _entry(item, path)
     folder = target_folder(paths, path)
     here = current_branch(folder)
@@ -173,12 +212,12 @@ def check_target(paths: ProjectPaths, item: WorkItem, path: str, fix: bool = Fal
         return TargetCheck(path, False, here, f"on {here}, another work item's branch; left alone", [])
     if not ref_exists(folder, f"refs/heads/{state.branch}"):
         return TargetCheck(path, False, here, f"branch {state.branch} does not exist", [])
-    stray = run_git(folder, "rev-list", f"--max-count={_STRAY_LIMIT}", f"{state.branch}..HEAD").split()
+    stray = _stray(folder, state.branch)
     where = here or "a detached HEAD"
     if not fix:
         return TargetCheck(path, False, here, f"on {where}, not {state.branch}", stray)
     try:
-        run_git(folder, "switch", state.branch)
+        _switch(folder, state.branch)
     except GitError as err:
         return TargetCheck(path, False, here, str(err), stray)
     return TargetCheck(path, True, state.branch, f"switched back from {where}", stray)
@@ -186,13 +225,13 @@ def check_target(paths: ProjectPaths, item: WorkItem, path: str, fix: bool = Fal
 
 def finish_target(paths: ProjectPaths, item: WorkItem, path: str, delete_branch: bool = False) -> str:
     """Switch the target back to its base; with ``delete_branch``, delete the item's branch if it is merged."""
-    path = normalize_target_path(path)
+    path = resolve_target_path(paths.root, path)
     state = _entry(item, path)
     folder = target_folder(paths, path)
     here = current_branch(folder)
     if _foreign(here, _prefix(item, state.branch), state.branch):
         raise GitError(f"target {path!r} is on {here}, another work item's branch; not switching it away")
-    run_git(folder, "switch", state.base)
+    _switch(folder, state.base)
     if delete_branch:
         run_git(folder, "branch", "-d", state.branch)
     return current_branch(folder) or state.base

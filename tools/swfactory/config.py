@@ -370,6 +370,18 @@ def normalize_target_path(path: str) -> str:
     return posixpath.normpath(path.strip().replace("\\", "/"))
 
 
+def leaves_root(path: str) -> bool:
+    """Whether a normalized target path is not inside the product root: absolute, ``..`` or below it, or with a
+    drive."""
+    return posixpath.isabs(path) or path == ".." or path.startswith("../") or ":" in path
+
+
+def local_branch_name(name: str) -> str:
+    """A base branch as its local name: ``origin/main``, the remote's copy as ``git symbolic-ref --short
+    refs/remotes/origin/HEAD`` prints it, is taken as ``main``."""
+    return name.removeprefix("origin/") or name
+
+
 @dataclass
 class ProjectConfig:
     """A project's ``sw-factory.yaml`` with every default filled in."""
@@ -409,7 +421,7 @@ def _build_targets(file: str, raw: Any, problems: list[str]) -> dict[str, Target
             continue
         path = normalize_target_path(key)
         where = f"{file}: targets.{path}"
-        if posixpath.isabs(path) or path == ".." or path.startswith("../") or ":" in path:
+        if leaves_root(path):
             problems.append(f"{where}: the path must be relative and inside the product root")
             continue
         if path in targets:
@@ -424,7 +436,7 @@ def _build_targets(file: str, raw: Any, problems: list[str]) -> dict[str, Target
         for name in ("base_branch", "design_notes"):
             if value.get(name) is not None:
                 if _is_str(value[name]):
-                    setattr(target, name, value[name])
+                    setattr(target, name, local_branch_name(value[name]) if name == "base_branch" else value[name])
                 else:
                     problems.append(f"{where}: {name} must be a non-empty string")
         verify = value.get("verify")

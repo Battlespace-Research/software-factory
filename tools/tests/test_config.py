@@ -764,6 +764,15 @@ def test_a_target_reads_every_key_and_ignores_unknown_ones(tmp_path):
     assert cfg.targets["lib/shared"].base_branch is None
 
 
+def test_a_targets_base_branch_written_with_origin_names_the_local_branch(tmp_path):
+    """``git symbolic-ref --short refs/remotes/origin/HEAD`` prints ``origin/main``; saved as is, the target's branch
+    would be cut from ``origin/origin/main``."""
+    cfg = load_project_config(write_project(tmp_path, targets={
+        "ui": {"base_branch": "origin/develop"}, "lib/shared": {"base_branch": "origin/release/2"}}))
+    assert cfg.targets["ui"].base_branch == "develop"
+    assert cfg.targets["lib/shared"].base_branch == "release/2"  # the rest of the name keeps its slash
+
+
 @pytest.mark.parametrize("raw", ["plugins\\radio", "./plugins/radio/", "plugins/radio"])
 def test_target_paths_normalize(raw):
     assert normalize_target_path(raw) == "plugins/radio"

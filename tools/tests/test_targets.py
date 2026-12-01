@@ -192,7 +192,7 @@ def test_check_lists_stray_commits_without_applying(paths, cfg_beside, item, rad
     run_git(radio, "switch", "--detach")
     stray = commit_file(radio, "stray.txt")
     result = check_target(paths, item, "plugins/radio", fix=True)
-    assert result.ok and result.stray == [stray]
+    assert result.ok and result.stray == [f"{stray[:10]} add stray.txt"]
     assert current_branch(radio) == BRANCH
     assert run_git(radio, "rev-parse", BRANCH) == branch_head
     assert not (radio / "stray.txt").exists()
@@ -304,3 +304,133 @@ def test_cli_target_check_exit_codes(paths, cfg_beside, item, radio, product, re
     assert cli.main(["target", "finish", "FIX-1", "plugins/radio", *project]) == 0
     assert json.loads(capsys.readouterr().out)["on"] == "main"
     assert cli.main(["target", "check", "FIX-1", "elsewhere", *project]) == 2
+
+
+# --------------------------------------------------------------------------- the owner's git config, stray commits, paths
+
+def add_submodule(product: Path, tmp_path: Path, name: str = "libsub") -> Path:
+    """A submodule ``<name>`` of the product (committed on the product's main), with its own git identity."""
+    source = tmp_path / f"{name}-src"
+    source.mkdir()
+    made = make_git_repo(source, "main", with_origin=False)
+    run_git(product, "-c", "protocol.file.allow=always", "submodule", "add", made.as_posix(), name)
+    run_git(product, "commit", "-q", "-m", f"add {name}")
+    sub = product / name
+    for key, value in (("user.name", "Factory Test"), ("user.email", "factory-test@example.invalid")):
+        run_git(sub, "config", key, value)
+    return sub
+
+
+def test_root_switches_leave_submodules_on_their_branch_under_submodule_recurse(
+    paths, cfg_beside, item, product, tmp_path
+):
+    """With ``submodule.recurse=true`` in the product's config, a switch of the root repo across a submodule pointer
+    change would move every submodule to a detached HEAD, another item's target among them."""
+    sub = add_submodule(product, tmp_path)
+    recorded = run_git(sub, "rev-parse", "HEAD")
+    newer = commit_file(sub, "newer.txt")
+    run_git(sub, "switch", "-q", "-c", OTHER, recorded)  # another item's target, at the root's recorded pointer
+    run_git(product, "config", "submodule.recurse", "true")
+    start_target(paths, cfg_beside, item, ".")
+    # the item's branch in the root takes a pointer bump (as a merge of the base would bring), the checkout stays put
+    run_git(product, "update-index", "--cacheinfo", f"160000,{newer},libsub")
+    run_git(product, "-c", "submodule.recurse=false", "commit", "-q", "-m", "bump libsub")
+    assert current_branch(sub) == OTHER
+
+    assert finish_target(paths, item, ".") == "main"
+    assert current_branch(sub) == OTHER
+    start_target(paths, cfg_beside, item, ".")  # back onto the existing branch
+    assert current_branch(product) == BRANCH and current_branch(sub) == OTHER
+    run_git(product, "-c", "submodule.recurse=false", "switch", "-q", "--detach", "main")
+    assert check_target(paths, item, ".", fix=True).ok
+    assert current_branch(product) == BRANCH and current_branch(sub) == OTHER
+
+
+def test_check_stray_entries_carry_the_short_sha_and_subject(paths, cfg_beside, item, radio):
+    start_target(paths, cfg_beside, item, "plugins/radio")
+    run_git(radio, "switch", "--detach")
+    stray = commit_file(radio, "stray.txt")
+    assert check_target(paths, item, "plugins/radio").stray == [f"{stray[:10]} add stray.txt"]
+
+
+def test_check_stray_leaves_out_commits_already_on_a_remote(paths, cfg_beside, item, radio, tmp_path):
+    """A reset to a newer recorded commit leaves the target on teammates' commits, which are on the remote: they
+    are not stray, and bringing them over would copy others' commits onto the item's branch."""
+    start_target(paths, cfg_beside, item, "plugins/radio")
+    run_git(radio, "switch", "-q", "main")
+    teammate = commit_file(radio, "teammate.txt")
+    run_git(radio, "push", "-q", "origin", "main")
+    run_git(radio, "switch", "-q", "--detach", teammate)  # what a submodule reset to the new pointer does
+    mine = commit_file(radio, "mine.txt")
+    result = check_target(paths, item, "plugins/radio")
+    assert not result.ok and result.stray == [f"{mine[:10]} add mine.txt"]
+
+
+def test_tracked_changes_takes_no_optional_locks(monkeypatch, radio):
+    from swfactory import targets
+
+    calls = []
+    real = targets.run_git
+
+    def spy(repo, *args):
+        calls.append(args)
+        return real(repo, *args)
+
+    monkeypatch.setattr(targets, "run_git", spy)
+    assert targets.tracked_changes(radio) == []
+    assert calls and calls[0][0] == "--no-optional-locks" and "status" in calls[0]
+
+
+def test_an_absolute_path_inside_the_product_is_stored_relative(paths, cfg_beside, item, radio):
+    own = dataclasses.replace(cfg_beside, targets={"plugins/radio": TargetConfig(base_branch="release")})
+    run_git(radio, "branch", "release")
+    s = start_target(paths, own, item, str(radio))
+    assert s.path == "plugins/radio" and s.base == "release"  # the target's own settings were found
+    assert check_target(paths, item, str(radio)).ok
+    assert finish_target(paths, item, str(radio)) == "release"
+    assert start_target(paths, cfg_beside, item, str(paths.root)).path == "."
+
+
+@pytest.mark.parametrize("given", ["../elsewhere", "plugins/../../elsewhere"])
+def test_a_relative_path_that_leaves_the_product_is_refused(paths, cfg_beside, item, given):
+    with pytest.raises(ValueError, match=given.replace(".", r"\.")):
+        start_target(paths, cfg_beside, item, given)
+    assert read_targets(item.path) == []
+
+
+def test_an_absolute_path_outside_the_product_is_refused(paths, cfg_beside, item, radio, tmp_path):
+    outside = tmp_path / "radio-src"
+    with pytest.raises(ValueError, match="outside the product root"):
+        start_target(paths, cfg_beside, item, str(outside))
+    start_target(paths, cfg_beside, item, "plugins/radio")
+    with pytest.raises(ValueError, match="outside the product root"):
+        check_target(paths, item, str(outside))
+    with pytest.raises(ValueError, match="outside the product root"):
+        finish_target(paths, item, str(outside))
+
+
+def test_cli_target_paths_are_checked(paths, item, radio, product, records_repo, tmp_path, capsys):
+    (records_repo / "sw-factory.yaml").write_text(
+        f"project: demo\napprovers: [owner]\nverify:\n  quick: x\n  full: y\nlayout: beside\n"
+        f"product_root: {product.as_posix()}\n",
+        encoding="utf-8",
+    )
+    project = ["--project", str(records_repo)]
+    assert cli.main(["target", "start", "FIX-1", str(radio), *project]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == "plugins/radio"
+    assert cli.main(["target", "check", "FIX-1", str(radio), *project]) == 0
+    assert json.loads(capsys.readouterr().out)["targets"][0]["path"] == "plugins/radio"
+    assert cli.main(["target", "start", "FIX-1", "../elsewhere", *project]) == 2
+    assert "../elsewhere" in capsys.readouterr().err
+    outside = str(tmp_path / "radio-src")
+    assert cli.main(["target", "check", "FIX-1", outside, *project]) == 2
+    assert outside in capsys.readouterr().err
+    assert cli.main(["target", "finish", "FIX-1", str(radio), *project]) == 0
+    assert json.loads(capsys.readouterr().out)["path"] == "plugins/radio"
+
+
+def test_a_base_branch_written_with_origin_names_the_branch(git_repo, cfg, paths, cfg_beside, item, radio):
+    assert default_base(git_repo, dataclasses.replace(cfg, base_branch="origin/main"), ".") == "main"
+    own = dataclasses.replace(cfg_beside, base_branch="origin/main")
+    s = start_target(paths, own, item, "plugins/radio")
+    assert s.base == "main" and current_branch(radio) == BRANCH
