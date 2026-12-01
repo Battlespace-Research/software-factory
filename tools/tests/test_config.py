@@ -364,19 +364,20 @@ def test_skills_registry_problems_collected(tmp_path):
 def test_project_config_defaults(tmp_path):
     p = write_project(tmp_path)
     c = load_project_config(p)
-    assert (c.size_cap, c.max_rounds, c.mode, c.branching, c.builds) == (400, 3, "review", "per-item", "allow")
+    assert (c.size_cap, c.max_rounds, c.mode, c.branching, c.builds) == (1000, 5, "review", "per-item", "allow")
     assert c.hard_stops == DEFAULT_HARD_STOPS
     assert (c.project, c.base_branch, c.work_branch) == ("demo", "main", None)
     assert (c.approvers, c.verify_quick, c.verify_full) == (["owner"], "pytest -q", "pytest")
     assert (c.generated, c.role_overrides, c.github_mirror) == ([], {}, False)
 
 
-def test_default_hard_stops_are_the_ten_designed_ids():
+def test_default_hard_stops_are_the_nine_designed_ids():
+    # third-failed-round left the defaults in F24: CHANGES in the last round opens follow-up Fix items instead.
     assert DEFAULT_HARD_STOPS == [
         "main-branch", "delete-data", "credentials", "installers-admin", "purchases",
-        "auth-money-schema", "new-dependency", "production-data", "third-failed-round",
-        "business-assumption",
+        "auth-money-schema", "new-dependency", "production-data", "business-assumption",
     ]
+    assert "third-failed-round" not in DEFAULT_HARD_STOPS
 
 
 def test_project_config_hard_stops_default_is_a_copy(tmp_path):
@@ -626,7 +627,7 @@ def test_check_config_collects_problems_from_every_file(monkeypatch, tmp_path):
 
 def test_cli_version(capsys):
     assert cli.main(["--version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.4.0" == __version__
+    assert capsys.readouterr().out.strip() == "0.5.0" == __version__
 
 
 def test_cli_without_command_prints_usage(capsys):
@@ -692,4 +693,4 @@ def test_cli_config_check_project_with_review_md_ok(tmp_path, capsys):
 
 def test_python_dash_m_runs_the_cli():
     done = subprocess.run([sys.executable, "-m", "swfactory", "--version"], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 0 and done.stdout.strip() == "0.4.0"
+    assert done.returncode == 0 and done.stdout.strip() == "0.5.0"

@@ -195,3 +195,49 @@ def test_vendor_mix_follows_the_table_it_is_given():
         factory_home() / "config" / "roles.yaml", {"lens-maintainability": {"vendor": "other"}}
     )
     assert check_panel_vendor_mix(cfg_with({"fix": ["maintainability"]}), overridden) == []
+
+
+# --------------------------------------------------------------------------- when a lens runs (F26)
+
+WITH_WHEN = REVIEW_MD.replace(
+    "nit_cap: 4\n",
+    "when:\n  feature: {security: surface, maintainability: code-lines>300}\n  epic: {maintainability: last-task}\nnit_cap: 4\n",
+)
+
+
+def test_when_rules_load(tmp_path):
+    cfg = load_review_md(write(tmp_path / "REVIEW.md", WITH_WHEN))
+    assert {t: {lens: str(rule) for lens, rule in rules.items()} for t, rules in cfg.when.items()} == {
+        "feature": {"security": "surface", "maintainability": "code-lines>300"},
+        "epic": {"maintainability": "last-task"},
+    }
+    assert cfg.when["feature"]["maintainability"].threshold == 300
+
+
+def test_no_when_means_every_lens_on_every_task(tmp_path):
+    assert load_review_md(write(tmp_path / "REVIEW.md", REVIEW_MD)).when == {}
+
+
+@pytest.mark.parametrize("when, expected", [
+    ("when: [a]\n", "when must be a mapping"),
+    ("when: {bugfix: {correctness: surface}}\n", "unknown track 'bugfix'"),
+    ("when: {fix: {}}\n", "needs a mapping of lens"),
+    ("when: {fix: {maintainability: surface}}\n", "which the track does not run"),
+    ("when: {feature: {security: sometimes}}\n", "a rule is surface, last-task or code-lines>N"),
+    ("when: {feature: {security: code-lines>}}\n", "a rule is surface"),
+    ("when: {fix: {correctness: surface, security: last-task}}\n", "at least one must run on every task"),
+])
+def test_bad_when_rules_are_refused(tmp_path, when, expected):
+    with pytest.raises(ConfigError) as err:
+        load_review_md(write(tmp_path / "REVIEW.md", REVIEW_MD.replace("nit_cap: 4\n", when + "nit_cap: 4\n")))
+    assert any(expected in problem for problem in err.value.problems), err.value.problems
+
+
+def test_vendor_mix_counts_only_the_lenses_that_run_on_every_task(tmp_path):
+    table = load_role_table(factory_home() / "config/roles.yaml")
+    text = REVIEW_MD.replace("nit_cap: 4\n", "when:\n  fix: {security: surface}\nnit_cap: 4\n")
+    assert check_panel_vendor_mix(load_review_md(write(tmp_path / "REVIEW.md", text)), table) == []
+    only_same = text.replace("fix: [correctness, security]", "fix: [maintainability, security]").replace(
+        "fix: {security: surface}", "fix: {security: surface}")
+    problems = check_panel_vendor_mix(load_review_md(write(tmp_path / "REVIEW.md", only_same)), table)
+    assert len(problems) == 1 and "track 'fix'" in problems[0] and "(maintainability)" in problems[0]

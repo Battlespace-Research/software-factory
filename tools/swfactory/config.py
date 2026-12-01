@@ -37,9 +37,17 @@ DEFAULT_HARD_STOPS = [
     "auth-money-schema",
     "new-dependency",
     "production-data",
-    "third-failed-round",
     "business-assumption",
 ]
+# third-failed-round left the defaults in F24: a project that still lists it under hard_stops keeps the old stop at
+# CHANGES in the last allowed review round, instead of Fix follow-ups for the open findings.
+# Review rounds 1 to FULL_ROUNDS review the whole change; every later round only confirms the round before's
+# findings are resolved (F24).
+FULL_ROUNDS = 2
+DEFAULT_MAX_ROUNDS = 5
+# The most changed lines one merge may carry by default (F29): each task's own review and test keep the parts
+# reviewable, so the cap only catches work that has outgrown its track.
+DEFAULT_SIZE_CAP = 1000
 
 
 class ConfigError(Exception):
@@ -429,7 +437,7 @@ def load_project_config(path: Path) -> ProjectConfig:
     _expect_choice(file, "builds", builds, BUILDS, problems)
 
     merge = section("merge")
-    size_cap = get(merge, "size_cap", 400)
+    size_cap = get(merge, "size_cap", DEFAULT_SIZE_CAP)
     if not _is_int(size_cap) or size_cap < 1:
         problems.append(f"{file}: merge.size_cap must be a positive integer")
     generated = get(merge, "generated", [])
@@ -437,7 +445,7 @@ def load_project_config(path: Path) -> ProjectConfig:
         problems.append(f"{file}: merge.generated must be a list of glob patterns")
 
     review = section("review")
-    max_rounds = get(review, "max_rounds", 3)
+    max_rounds = get(review, "max_rounds", DEFAULT_MAX_ROUNDS)
     if not _is_int(max_rounds) or max_rounds < 1:
         problems.append(f"{file}: review.max_rounds must be a positive integer")
 

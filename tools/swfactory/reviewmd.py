@@ -4,7 +4,8 @@ The file opens with YAML front matter and continues with one ``## Lens: <name>``
 
     ---
     lenses: [correctness, security, maintainability, spec]
-    tracks: {fix: [correctness, security], feature: [correctness, security, maintainability], ...}
+    tracks: {fix: [correctness], feature: [correctness, security, maintainability, spec], ...}
+    when: {feature: {security: surface, maintainability: code-lines>300, spec: last-task}, ...}
     nit_cap: 5
     ignore: []
     always_flag: []
@@ -13,11 +14,18 @@ The file opens with YAML front matter and continues with one ``## Lens: <name>``
     - ...checklist...
 
 A lens section runs to the next heading of level one or two; its own sub-headings stay part of the checklist.
+
+``when`` (optional, F26) says when a lens of a track runs; a lens it does not name runs on every task of the track:
+
+- ``surface``: only when the task touches a security surface (the panel's caller decides and says so);
+- ``last-task``: only on the item's last task (in an Epic, each milestone's last task), over the whole item's
+  (milestone's) change;
+- ``code-lines>N``: only when the change has more than N changed lines of code, tests and documents not counted.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +35,26 @@ from swfactory.config import ConfigError, RoleTable, _is_int, _is_str_list
 from swfactory.tracks import TRACK_PREFIX
 from swfactory.verdict import DEFAULT_NIT_CAP
 
-_FRONT_MATTER_KEYS = ("lenses", "tracks", "nit_cap", "ignore", "always_flag")
+_FRONT_MATTER_KEYS = ("lenses", "tracks", "when", "nit_cap", "ignore", "always_flag")
+RULE_SURFACE = "surface"
+RULE_LAST_TASK = "last-task"
+_CODE_LINES = re.compile(r"code-lines>(\d+)")
 # A lens name becomes part of a review file name and of a role name (``lens-<name>``).
 _LENS_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _LENS_HEADING = re.compile(r"##[ \t]+Lens:[ \t]*(\S.*?)[ \t]*", re.IGNORECASE)
 _SECTION_END = re.compile(r"#{1,2}(?:[ \t]|$)")
+
+
+@dataclass(frozen=True)
+class LensRule:
+    """When a lens of a track runs (F26): ``kind`` is ``surface``, ``last-task`` or ``code-lines``; ``threshold`` is
+    the N of ``code-lines>N``."""
+
+    kind: str
+    threshold: int | None = None
+
+    def __str__(self) -> str:
+        return f"code-lines>{self.threshold}" if self.kind == "code-lines" else self.kind
 
 
 @dataclass
@@ -41,6 +64,18 @@ class ReviewConfig:
     nit_cap: int
     ignore: list[str]
     always_flag: list[str]
+    when: dict[str, dict[str, LensRule]] = field(default_factory=dict)  # track -> lens -> when it runs (F26)
+
+
+def parse_rule(text: object) -> LensRule | None:
+    """The rule a ``when`` entry writes, or None when it is not one."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if text in (RULE_SURFACE, RULE_LAST_TASK):
+        return LensRule(text)
+    match = _CODE_LINES.fullmatch(text)
+    return LensRule("code-lines", int(match.group(1))) if match else None
 
 
 def _split_front_matter(file: str, text: str) -> tuple[str, list[str]]:
@@ -112,6 +147,7 @@ def load_review_md(path: Path) -> ReviewConfig:
             problems.append(f"{file}: '## Lens: {name}' is not listed in lenses")
 
     tracks = _check_tracks(file, data.get("tracks"), names, problems)
+    when = _check_when(file, data.get("when"), tracks, problems)
 
     nit_cap = data.get("nit_cap")
     if nit_cap is None:
@@ -136,6 +172,7 @@ def load_review_md(path: Path) -> ReviewConfig:
         nit_cap=nit_cap,
         ignore=lists["ignore"],
         always_flag=lists["always_flag"],
+        when=when,
     )
 
 
@@ -181,18 +218,52 @@ def _check_tracks(file: str, raw: Any, names: list[str], problems: list[str]) ->
     return tracks
 
 
+def _check_when(
+    file: str, raw: Any, tracks: dict[str, list[str]], problems: list[str]
+) -> dict[str, dict[str, LensRule]]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        problems.append(f"{file}: when must be a mapping of track to a mapping of lens to its rule")
+        return {}
+    when: dict[str, dict[str, LensRule]] = {}
+    for track, rules in raw.items():
+        if track not in TRACK_PREFIX:
+            problems.append(f"{file}: when: unknown track {track!r} (expected {', '.join(TRACK_PREFIX)})")
+            continue
+        if not isinstance(rules, dict) or not rules:
+            problems.append(f"{file}: when: track '{track}' needs a mapping of lens to its rule")
+            continue
+        when[track] = {}
+        for lens, text in rules.items():
+            rule = parse_rule(text)
+            if lens not in tracks.get(track, []):
+                problems.append(f"{file}: when: track '{track}' sets a rule for lens '{lens}', which the track does not run")
+            elif rule is None:
+                problems.append(
+                    f"{file}: when: {track}.{lens} is {text!r}; a rule is {RULE_SURFACE}, {RULE_LAST_TASK} or code-lines>N"
+                )
+            else:
+                when[track][lens] = rule
+        if track in tracks and when[track] and len(when[track]) == len(tracks[track]):
+            problems.append(f"{file}: when: every lens of track '{track}' has a rule; at least one must run on every task")
+    return when
+
+
 def check_panel_vendor_mix(cfg: ReviewConfig, table: RoleTable) -> list[str]:
-    """One problem for each track none of whose lenses runs on the other vendor.
+    """One problem for each track none of whose every-task lenses runs on the other vendor.
 
     A lens runs on the other vendor when the table has a role ``lens-<name>`` with ``vendor: other``; the
-    review panel should never be one vendor reviewing its own work.
+    review panel should never be one vendor reviewing its own work. A lens with a ``when`` rule may not run on a
+    task, so only the lenses that run on every task count (F26).
     """
     problems: list[str] = []
     for track, lenses in cfg.tracks.items():
-        if not any(_runs_on_other_vendor(table, lens) for lens in lenses):
+        always = [lens for lens in lenses if lens not in cfg.when.get(track, {})]
+        if not any(_runs_on_other_vendor(table, lens) for lens in always):
             problems.append(
-                f"track '{track}': none of its lenses ({', '.join(lenses)}) runs on the other vendor "
-                "(a role lens-<name> with vendor: other)"
+                f"track '{track}': none of the lenses that run on every task ({', '.join(always)}) runs on the other "
+                "vendor (a role lens-<name> with vendor: other)"
             )
     return problems
 

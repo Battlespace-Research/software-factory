@@ -9,14 +9,22 @@ output into a PASS.
 From round 2 a lens whose latest earlier review passed (it was readable, its verdict PASS and it held no blocker or
 major; for maintainability, readable) is **carried**: it does not run again and its pass stands (F22). Measured on 150
 rounds, a lens that passed blocked again once in 51 later blockers. ``fresh`` (a merge-gate re-review) runs every lens.
+
+Before that, ``REVIEW.md``'s ``when`` rules (F26) take out the lenses that do not run on this task at all: a lens
+for a security surface the task does not touch, a lens for the item's last task on an earlier one, a lens for a
+change bigger than the task's. ``rule_lenses`` applies them; ``code_lines`` measures the change they count.
 """
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from swfactory.gitutil import run_git
+from swfactory.paths import is_test_or_document
+from swfactory.reviewmd import RULE_LAST_TASK, RULE_SURFACE, LensRule
 from swfactory.verdict import (
     BLOCKING_SEVERITIES,
     DEFAULT_NIT_CAP,
@@ -35,9 +43,12 @@ __all__ = [
     "Finding",
     "MAINTAINABILITY",
     "PanelResult",
+    "code_lines",
     "combine",
-    "lenses_to_run",
     "latest_passing_commit",
+    "latest_reviewed_commit",
+    "lenses_to_run",
+    "rule_lenses",
     "render_panel_summary",
     "review_path",
     "write_panel_summary",
@@ -54,6 +65,67 @@ class PanelResult:
     commit: str  # the commit that was reviewed
     warnings: list[str] = field(default_factory=list)  # "<lens>: ..." things a person should look at
     carried: dict[str, int] = field(default_factory=dict)  # lens -> the round whose pass it carries (F22)
+    not_run: dict[str, str] = field(default_factory=dict)  # lens -> why its when rule keeps it off this task (F26)
+
+
+# --------------------------------------------------------------------------- when a lens runs (F26)
+
+def code_lines(repo: Path, start: str, end: str, left_out: list[str] = ()) -> int:
+    """Lines added plus deleted between ``start`` and ``end`` in code: tests, documents, binary files and paths
+    matching a ``left_out`` glob (generated files, ``REVIEW.md``'s ``ignore``) are not counted."""
+    numstat = run_git(repo, "diff", "--numstat", "-z", "-M", start, end)
+    fields = numstat.split("\0")
+    total, index = 0, 0
+    while index < len(fields):
+        record = fields[index]
+        index += 1
+        if not record:
+            continue
+        added, deleted, path = record.split("\t", 2)
+        if not path:  # a rename: the old and the new path follow
+            path = fields[index + 1]
+            index += 2
+        if added == "-" or is_test_or_document(path) or any(fnmatch.fnmatchcase(path, glob) for glob in left_out):
+            continue
+        total += int(added) + int(deleted)
+    return total
+
+
+def rule_lenses(
+    lenses: list[str],
+    rules: dict[str, LensRule],
+    surface: bool = False,
+    last_task: bool = False,
+    lines: int | None = None,
+) -> tuple[list[str], dict[str, str], list[str]]:
+    """The lenses whose ``when`` rule lets them review this task, those it keeps off (lens -> why), and the lenses
+    that review the whole item's change (a ``last-task`` lens on the last task). ``surface`` says the task touches
+    a security surface, ``last_task`` that it is the item's (or the Epic milestone's) last task, and ``lines`` how
+    many lines of code it changes; a ``code-lines`` rule without ``lines`` raises ``ValueError``."""
+    run, off, whole = [], {}, []
+    for lens in dict.fromkeys(lenses):
+        rule = rules.get(lens)
+        if rule is None:
+            run.append(lens)
+        elif rule.kind == RULE_SURFACE:
+            if surface:
+                run.append(lens)
+            else:
+                off[lens] = "surface: the task touches no security surface"
+        elif rule.kind == RULE_LAST_TASK:
+            if last_task:
+                run.append(lens)
+                whole.append(lens)
+            else:
+                off[lens] = "last-task: it reviews the item's (or milestone's) last task"
+        else:
+            if lines is None:
+                raise ValueError(f"lens {lens} runs only above {rule.threshold} lines of code: give the change's start")
+            if lines > rule.threshold:
+                run.append(lens)
+            else:
+                off[lens] = f"{rule}: the change has {lines} lines of code"
+    return run, off, whole
 
 
 def _carried_from(work_dir: Path, task: str, rnd: int, lens: str, nit_cap: int) -> int | None:
@@ -107,11 +179,13 @@ def combine(
     commit: str,
     nit_cap: int = DEFAULT_NIT_CAP,
     fresh: bool = False,
+    not_run: dict[str, str] | None = None,
 ) -> PanelResult:
     """Read each lens's review of ``task`` round ``rnd`` under ``work_dir`` and combine them.
 
     ``nit_cap`` is the project's cap on nits per review (a longer list only produces a warning). From round 2 a lens
     whose earlier pass carries (``lenses_to_run``) needs no review this round; ``fresh`` makes every lens report.
+    ``lenses`` are those the ``when`` rules let run (``rule_lenses``); ``not_run`` names the others, for the summary.
     """
     lenses = list(dict.fromkeys(lenses))
     if not lenses:
@@ -155,7 +229,7 @@ def combine(
         verdict = "CHANGES"
     else:
         verdict = "PASS"
-    return PanelResult(verdict, blocking, follow_ups, missing, invalid, commit, warnings, carried)
+    return PanelResult(verdict, blocking, follow_ups, missing, invalid, commit, warnings, carried, dict(not_run or {}))
 
 
 # --------------------------------------------------------------------------- the summary file
@@ -185,6 +259,8 @@ def render_panel_summary(result: PanelResult) -> str:
     lines += ["## Follow-ups", *_finding_table(result.follow_ups), ""]
     if result.carried:  # only in a later round that ran fewer lenses (F22)
         lines += ["## Carried", *[f"- {lens}: passed in round {rnd}, not run again" for lens, rnd in result.carried.items()], ""]
+    if result.not_run:  # lenses whose when rule keeps them off this task (F26)
+        lines += ["## Not run on this task", *[f"- {lens}: {_line(why)}" for lens, why in result.not_run.items()], ""]
     lines += ["## Missing", *[f"- {lens}" for lens in result.missing], *([] if result.missing else ["None."]), ""]
     lines += ["## Invalid", *[f"- {lens}: {_line(why)}" for lens, why in result.invalid.items()],
               *([] if result.invalid else ["None."]), ""]
@@ -250,4 +326,45 @@ def latest_passing_commit(work_dir: Path) -> str | None:
         key = (_task_order(match.group("task")), int(match.group("round")))
         if best is None or key > best:
             best, commit = key, passed
+    return commit
+
+
+def _summary_commit(path: Path) -> tuple[str, str] | None:
+    """The verdict and commit a panel summary records, or None unless it is well formed."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = re.sub(r"\r\n?", "\n", text.removeprefix("﻿")).split("\n")
+    if len(lines) < 2 or not lines[0].startswith("VERDICT: ") or not lines[1].startswith("Commit:"):
+        return None
+    verdict, commit = lines[0].removeprefix("VERDICT: ").strip(), lines[1].removeprefix("Commit:").strip()
+    return (verdict, commit) if verdict in PANEL_VERDICTS and commit else None
+
+
+def latest_reviewed_commit(work_dir: Path, max_rounds: int) -> str | None:
+    """The commit of the newest panel summary under ``work_dir/reviews`` that closed its task's review, or None.
+
+    A summary closes the review when it is a PASS, or (F24) a CHANGES in round ``max_rounds`` or later whose
+    disposition, ``reviews/disposition-<task>-r<N>.md``, exists: the task carried on with its unresolved findings
+    recorded for later. Newest is as for ``latest_passing_commit``.
+    """
+    best: tuple[tuple[tuple[int, int, str], ...], int] | None = None
+    commit: str | None = None
+    reviews = Path(work_dir) / "reviews"
+    for path in reviews.glob("*-panel.md"):
+        match = _PANEL_FILE.fullmatch(path.name)
+        found = _summary_commit(path) if match else None
+        if found is None:
+            continue
+        verdict, sha = found
+        task, rnd = match.group("task"), int(match.group("round"))
+        closed = verdict == "PASS" or (
+            verdict == "CHANGES" and rnd >= max_rounds and (reviews / f"disposition-{task}-r{rnd}.md").is_file()
+        )
+        if not closed:
+            continue
+        key = (_task_order(task), rnd)
+        if best is None or key > best:
+            best, commit = key, sha
     return commit

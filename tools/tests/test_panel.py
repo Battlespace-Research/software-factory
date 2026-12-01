@@ -644,3 +644,183 @@ def test_a_round_after_a_passing_panel_runs_every_lens(tmp_path):
     write_review(tmp_path, "T1", 1, "security", PASS)
     assert lenses_to_run(tmp_path, "T1", 2, FIX_LENSES) == (FIX_LENSES, {})
     assert combine(tmp_path, "T1", 2, FIX_LENSES, "abc").verdict == "INCOMPLETE"
+
+
+# --------------------------------------------------------------------------- when a lens runs (F26)
+
+from swfactory.panel import code_lines, latest_reviewed_commit, rule_lenses  # noqa: E402
+from swfactory.reviewmd import LensRule  # noqa: E402
+
+FEATURE_RULES = {
+    "security": LensRule("surface"),
+    "maintainability": LensRule("code-lines", 300),
+    "spec": LensRule("last-task"),
+}
+ALL_FOUR = ["correctness", "security", "maintainability", "spec"]
+
+
+def test_rule_lenses_without_rules_runs_every_lens():
+    assert rule_lenses(ALL_FOUR, {}) == (ALL_FOUR, {}, [])
+
+
+def test_rule_lenses_keeps_conditional_lenses_off_an_ordinary_task():
+    run, off, whole = rule_lenses(ALL_FOUR, FEATURE_RULES, lines=120)
+    assert run == ["correctness"] and whole == []
+    assert off == {
+        "security": "surface: the task touches no security surface",
+        "maintainability": "code-lines>300: the change has 120 lines of code",
+        "spec": "last-task: it reviews the item's (or milestone's) last task",
+    }
+
+
+def test_rule_lenses_runs_each_lens_when_its_rule_holds():
+    run, off, whole = rule_lenses(ALL_FOUR, FEATURE_RULES, surface=True, last_task=True, lines=301)
+    assert run == ALL_FOUR and off == {} and whole == ["spec"]
+
+
+def test_rule_lenses_counts_exactly_the_threshold_as_not_over_it():
+    assert "maintainability" not in rule_lenses(ALL_FOUR, FEATURE_RULES, lines=300)[0]
+
+
+def test_rule_lenses_needs_the_line_count_for_a_code_lines_rule():
+    with pytest.raises(ValueError, match="start"):
+        rule_lenses(ALL_FOUR, FEATURE_RULES)
+
+
+def test_combine_lists_the_lenses_kept_off_the_task(tmp_path):
+    write_review(tmp_path, "T1", 1, "correctness", PASS)
+    result = combine(tmp_path, "T1", 1, ["correctness"], "abc", not_run={"security": "surface: none"})
+    assert result.verdict == "PASS" and result.not_run == {"security": "surface: none"}
+    assert "## Not run on this task\n- security: surface: none\n" in render_panel_summary(result)
+
+
+def commit_file(repo: Path, rel: str, text: str) -> str:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    git(repo, "add", "--", rel)
+    git(repo, "commit", "-q", "-m", f"change {rel}")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def lines(count: int) -> str:
+    return "".join(f"line {n}\n" for n in range(count))
+
+
+def test_code_lines_leaves_out_tests_documents_and_left_out_globs(git_repo):
+    start = git(git_repo, "rev-parse", "HEAD")
+    commit_file(git_repo, "src/app.py", lines(40))
+    commit_file(git_repo, "tests/test_app.py", lines(100))
+    commit_file(git_repo, "docs/guide.md", lines(100))
+    commit_file(git_repo, "gen/api.py", lines(100))
+    commit_file(git_repo, "web/app.test.ts", lines(100))
+    assert code_lines(git_repo, start, "HEAD", ["gen/*"]) == 40
+    assert code_lines(git_repo, start, "HEAD") == 140
+
+
+WHEN_REVIEW_MD = REVIEW_MD.replace(
+    "  feature: [correctness, security, maintainability]\n",
+    "  feature: [correctness, security, maintainability, spec]\n",
+).replace(
+    "nit_cap: %d\n",
+    "when:\n  feature: {security: surface, maintainability: code-lines>5, spec: last-task}\nnit_cap: %d\n",
+)
+
+
+def make_git_project(tmp_path: Path) -> tuple[Path, str]:
+    """A git project with a Feature work folder and the when rules above; returns the folder and the start commit."""
+    root = tmp_path / "proj"
+    work = root / "sw-factory" / "work" / "FEA-1-demo"
+    work.mkdir(parents=True)
+    (root / "sw-factory.yaml").write_text(
+        "project: demo\napprovers: [owner]\nverify: {quick: q, full: f}\n", encoding="utf-8")
+    (root / "REVIEW.md").write_text(WHEN_REVIEW_MD % 5, encoding="utf-8")
+    git(root, "init", "-q")
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "T")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "start")
+    return work, git(root, "rev-parse", "HEAD")
+
+
+def run_lenses(work: Path, *extra: str, rnd: str = "1") -> int:
+    return cli.main(["panel", "lenses", str(work), "--task", "T1", "--round", rnd, *extra])
+
+
+def test_cli_panel_lenses_applies_the_when_rules(tmp_path, capsys):
+    work, start = make_git_project(tmp_path)
+    commit_file(work.parents[2], "src/app.py", lines(3))
+    assert run_lenses(work, "--start", start) == 0
+    assert capsys.readouterr().out == (
+        "correctness\n"
+        "# not run: security (surface: the task touches no security surface)\n"
+        "# not run: maintainability (code-lines>5: the change has 3 lines of code)\n"
+        "# not run: spec (last-task: it reviews the item's (or milestone's) last task)\n"
+    )
+
+
+def test_cli_panel_lenses_on_the_last_task_of_a_surface_change(tmp_path, capsys):
+    work, start = make_git_project(tmp_path)
+    commit_file(work.parents[2], "src/app.py", lines(9))
+    assert run_lenses(work, "--start", start, "--surface", "--last-task") == 0
+    assert capsys.readouterr().out == (
+        "correctness\nsecurity\nmaintainability\nspec\n"
+        "# whole change: spec (from the start of the item, or of the Epic milestone)\n"
+    )
+
+
+def test_cli_panel_lenses_needs_the_start_for_a_code_lines_rule(tmp_path, capsys):
+    work, _ = make_git_project(tmp_path)
+    assert run_lenses(work) == 2 and "--start" in capsys.readouterr().err
+
+
+def test_cli_panel_combine_uses_the_same_rules(tmp_path, capsys):
+    work, start = make_git_project(tmp_path)
+    commit_file(work.parents[2], "src/app.py", lines(3))
+    write_review(work, "T1", 1, "correctness", PASS)
+    assert run_panel(work, "--start", start) == 0  # the other three are not missing
+    out = capsys.readouterr().out
+    assert "## Not run on this task" in out and "## Missing\nNone." in out
+
+
+def test_cli_panel_combine_with_surface_needs_the_security_review(tmp_path, capsys):
+    work, start = make_git_project(tmp_path)
+    write_review(work, "T1", 1, "correctness", PASS)
+    assert run_panel(work, "--start", start, "--surface") == 2
+    assert "## Missing\n- security" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- the reviewed commit after the last round (F24)
+
+def write_summary(work: Path, task: str, rnd: int, verdict: str, commit: str) -> None:
+    path = panel_path(work, task, rnd)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"VERDICT: {verdict}\nCommit: {commit}\n", encoding="utf-8")
+
+
+def test_latest_reviewed_commit_takes_a_pass(tmp_path):
+    write_summary(tmp_path, "T1", 1, "PASS", "aaa")
+    assert latest_reviewed_commit(tmp_path, 5) == "aaa"
+
+
+def test_latest_reviewed_commit_takes_changes_in_the_last_round_with_its_disposition(tmp_path):
+    write_summary(tmp_path, "T1", 1, "PASS", "aaa")
+    write_summary(tmp_path, "T2", 5, "CHANGES", "bbb")
+    assert latest_reviewed_commit(tmp_path, 5) == "aaa"  # no disposition yet: the round is not closed
+    (tmp_path / "reviews" / "disposition-T2-r5.md").write_text("# Disposition\n", encoding="utf-8")
+    assert latest_reviewed_commit(tmp_path, 5) == "bbb"
+    assert latest_reviewed_commit(tmp_path, 6) == "aaa"  # round 5 is not the last of six
+
+
+def test_latest_reviewed_commit_ignores_earlier_changes_and_incomplete_rounds(tmp_path):
+    write_summary(tmp_path, "T1", 2, "CHANGES", "aaa")
+    (tmp_path / "reviews" / "disposition-T1-r2.md").write_text("x\n", encoding="utf-8")
+    write_summary(tmp_path, "T1", 3, "INCOMPLETE", "bbb")
+    assert latest_reviewed_commit(tmp_path, 3) is None
+
+
+def test_latest_reviewed_commit_prefers_a_later_round_of_the_same_task(tmp_path):
+    write_summary(tmp_path, "T1", 5, "CHANGES", "aaa")
+    (tmp_path / "reviews" / "disposition-T1-r5.md").write_text("x\n", encoding="utf-8")
+    write_summary(tmp_path, "T1", 6, "PASS", "bbb")  # the confirmation round of a tester-FAIL fix
+    assert latest_reviewed_commit(tmp_path, 5) == "bbb"

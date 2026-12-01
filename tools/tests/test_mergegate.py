@@ -782,7 +782,8 @@ def test_a_failed_report_write_leaves_no_temp_file(tmp_path):
 def test_report_for_a_real_run_names_every_check(work, gate_cfg, tmp_path):
     text = write_gate_report(tmp_path, gate(work, gate_cfg)).read_text(encoding="utf-8")
     assert text.splitlines()[0] == "GATE: PASS"
-    assert [line.split(":")[0] for line in text.splitlines()[1:]] == [f"- {name}" for name in CHECK_NAMES]
+    assert text.splitlines()[1] == f"Commit: {head(work.repo)}"  # the commit the checks ran on (F27)
+    assert [line.split(":")[0] for line in text.splitlines()[2:]] == [f"- {name}" for name in CHECK_NAMES]
 
 
 # --------------------------------------------------------------------------- sw-factory gate
@@ -949,3 +950,164 @@ def test_cli_gate_requires_a_spot_check(opened):
 def test_cli_gate_accepts_a_spot_check_that_starts_with_a_dash(opened, capsys):
     pass_panel(opened)
     assert cli.main(["gate", "FEA-1", "--spot-check=- checked AC1 by hand"]) == 0
+
+
+# --------------------------------------------------------------------------- other work and rule files (F29)
+
+def commit_with(repo: Path, rel: str, text: str, work_id: str | None) -> str:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    run_git(repo, "add", "--", rel)
+    args = ["commit", "-q", "-m", f"change {rel}"]
+    if work_id:
+        args += ["--trailer", f"Factory-Work: {work_id}"]
+    run_git(repo, *args)
+    return head(repo)
+
+
+def test_reviewed_commit_passes_when_later_commits_only_changed_rule_files(work, gate_cfg):
+    commit_with(work.repo, "CLAUDE.md", "a new lesson\n", None)
+    commit_with(work.repo, "REVIEW.md", "a checklist line\n", None)
+    result = check(gate(work, gate_cfg), "reviewed-commit")
+    assert result.ok, result.detail
+    assert "2 belong to other work" in result.detail and "CLAUDE.md (rule file)" in result.detail
+
+
+def test_reviewed_commit_passes_when_later_commits_were_another_items(work, gate_cfg):
+    commit_with(work.repo, "src/other.py", "the other item's code\n", "FEA-2/T1")
+    result = check(gate(work, gate_cfg), "reviewed-commit")
+    assert result.ok and "src/other.py (FEA-2)" in result.detail
+
+
+def test_reviewed_commit_fails_when_another_item_changed_a_file_of_this_one(work, gate_cfg):
+    commit_with(work.repo, "src/app.py", numbered(12), "FEA-1/T1")  # this item's own file, after its review
+    reviewed = head(work.repo)
+    commit_with(work.repo, "src/app.py", numbered(13), "FEA-2/T1")
+    result = check(gate(work, gate_cfg, reviewed_commit=reviewed), "reviewed-commit")
+    assert not result.ok and "run the panel again" in result.detail
+
+
+def test_reviewed_commit_fails_when_a_rule_file_is_one_this_item_changes(work, gate_cfg):
+    commit_with(work.repo, "AGENTS.md", "this item's rule\n", "FEA-1/T1")
+    reviewed = head(work.repo)
+    commit_with(work.repo, "AGENTS.md", "changed again\n", None)
+    assert not check(gate(work, gate_cfg, reviewed_commit=reviewed), "reviewed-commit").ok
+
+
+def test_reviewed_commit_fails_on_a_product_file_no_work_item_names(work, gate_cfg):
+    commit_with(work.repo, "src/other.py", "nobody's\n", None)
+    assert not check(gate(work, gate_cfg), "reviewed-commit").ok
+
+
+def test_reviewed_commit_fails_when_this_item_changed_code_after_its_review(work, gate_cfg):
+    commit_with(work.repo, "src/new.py", "new\n", "FEA-1/T2")
+    assert not check(gate(work, gate_cfg), "reviewed-commit").ok
+
+
+# --------------------------------------------------------------------------- size cap on a single branch (F29)
+
+def test_single_branching_measures_only_the_items_own_commits(work, gate_cfg):
+    commit_with(work.repo, "src/item.py", numbered(30), "FEA-1/T1")
+    commit_with(work.repo, "src/big_other.py", numbered(900), "FEA-2/T1")
+    cfg = dataclasses.replace(gate_cfg, branching="single", work_branch="sw-factory/FEA-1-demo", size_cap=100)
+    result = check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap")
+    assert result.ok and result.detail == "FEA-1's own commits; 30 lines (cap 100)"
+    per_item = check(gate(work, dataclasses.replace(gate_cfg, size_cap=100), reviewed_commit=head(work.repo)), "size-cap")
+    assert not per_item.ok  # measured against the base, the other item's 900 lines count
+
+
+def test_single_branching_without_item_commits_measures_against_the_base(work, gate_cfg):
+    cfg = dataclasses.replace(gate_cfg, branching="single", work_branch="sw-factory/FEA-1-demo")
+    assert check(gate(work, cfg), "size-cap").detail == "10 lines (cap 400)"
+
+
+# --------------------------------------------------------------------------- citing an earlier passing run (F27)
+
+def write_report(repo: Path, rel: str, text: str) -> str:
+    return commit_with(repo, rel, text, "FEA-1")
+
+
+def test_a_cited_tester_report_on_a_commit_before_documents_only_changes_passes(work, gate_cfg):
+    tested = head(work.repo)
+    write_report(work.repo, "sw-factory/work/FEA-1-demo/reviews/T1-tester-1.md", f"RESULT: PASS\ncommits {tested}\n")
+    commit_with(work.repo, "docs/notes.md", "a note\n", "FEA-1")
+    failing = dataclasses.replace(gate_cfg, verify_full=py("raise SystemExit(1)"))  # it must not run
+    result = check(gate(work, failing, reviewed_commit=tested,
+                        verified=("sw-factory/work/FEA-1-demo/reviews/T1-tester-1.md", tested)), "verify-full")
+    assert result.ok and result.detail.startswith("not run again:") and tested in result.detail
+    assert "docs/notes.md" in result.detail
+
+
+def test_a_cited_run_fails_when_code_changed_since(work, gate_cfg):
+    tested = head(work.repo)
+    write_report(work.repo, "sw-factory/work/FEA-1-demo/reviews/T1-tester-1.md", f"RESULT: PASS\n{tested}\n")
+    commit_with(work.repo, "src/later.py", "later\n", "FEA-1")
+    result = check(gate(work, gate_cfg, verified=("sw-factory/work/FEA-1-demo/reviews/T1-tester-1.md", tested)),
+                   "verify-full")
+    assert not result.ok and "src/later.py" in result.detail and "run it again" in result.detail
+
+
+@pytest.mark.parametrize("text, why", [
+    ("RESULT: FAIL\n{sha}\n", "first line"),
+    ("RESULT: PASS\nno commit named\n", "does not name the commit"),
+    ("GATE: FAIL\nCommit: {sha}\n- verify-full: ok — skipped\n", "did not run and pass"),
+    ("GATE: FAIL\nCommit: 0000000000000000000000000000000000000000\n- verify-full: ok — all green\n", "Commit line"),
+])
+def test_a_cited_report_must_show_a_passing_run_on_the_commit(work, gate_cfg, text, why):
+    tested = head(work.repo)
+    write_report(work.repo, "sw-factory/work/FEA-1-demo/r.md", text.format(sha=tested))
+    result = check(gate(work, gate_cfg, verified=("sw-factory/work/FEA-1-demo/r.md", tested)), "verify-full")
+    assert not result.ok and why in result.detail
+
+
+def test_a_cited_gate_report_whose_verify_ran_and_passed_counts(work, gate_cfg):
+    tested = head(work.repo)
+    text = f"GATE: FAIL\nCommit: {tested}\n- spot-check: FAIL — empty\n- verify-full: ok — all green\n"
+    write_report(work.repo, "sw-factory/work/FEA-1-demo/merge-gate.md", text)
+    result = check(gate(work, gate_cfg, verified=("sw-factory/work/FEA-1-demo/merge-gate.md", tested)), "verify-full")
+    assert result.ok, result.detail
+
+
+def test_a_cited_report_must_be_committed(work, gate_cfg):
+    tested = head(work.repo)
+    (work.repo / "report.md").write_text(f"RESULT: PASS\n{tested}\n", encoding="utf-8")
+    result = check(gate(work, gate_cfg, verified=("report.md", tested)), "verify-full")
+    assert not result.ok and "not committed" in result.detail
+
+
+def test_cli_gate_verified_flags_go_together(work, gate_cfg, monkeypatch, capsys):
+    monkeypatch.chdir(work.repo)
+    (work.repo / "sw-factory.yaml").write_text("project: demo\napprovers: [owner]\nverify: {quick: q, full: f}\n",
+                                                encoding="utf-8")
+    code = cli.main(["gate", "FEA-1", "--spot-check", "x", "--reviewed-commit", work.head, "--verified-by", "r.md"])
+    assert code == 2
+
+
+# --------------------------------------------------------------------------- the reviewed commit after the last round (F24)
+
+def test_cli_gate_takes_a_last_round_changes_with_its_disposition_as_reviewed(opened, capsys):
+    reviews = opened.item.path / "reviews"
+    write_panel_summary(opened.item.path, "T1", 5, PanelResult("CHANGES", [], [], [], {}, opened.head))
+    assert cli.main(["gate", "FEA-1", "--spot-check", SPOT]) == 1  # no disposition: the review did not end
+    assert "no passing panel summary" in capsys.readouterr().err
+    (reviews / "disposition-T1-r5.md").write_text("# Disposition\n", encoding="utf-8")
+    run_git(opened.repo, "add", "-A")
+    run_git(opened.repo, "commit", "-q", "-m", "round 5 and its disposition")
+    assert cli.main(["gate", "FEA-1", "--spot-check", SPOT]) == 0
+    assert "GATE: PASS" in capsys.readouterr().out
+
+
+def test_cli_gate_cites_an_earlier_run(opened, capsys):
+    pass_panel(opened)
+    report = opened.item.path / "reviews" / "T1-tester-1.md"
+    report.write_text(f"RESULT: PASS\n{opened.head}\n", encoding="utf-8")
+    run_git(opened.repo, "add", "-A")
+    run_git(opened.repo, "commit", "-q", "-m", "tester report")
+    tested = opened.head
+    assert cli.main(["gate", "FEA-1", "--spot-check", SPOT, "--verified-by", str(report), "--verified-at", tested]) == 0
+    text = (opened.item.path / "merge-gate.md").read_text(encoding="utf-8")
+    assert "- verify-full: ok — not run again" in text and tested in text
+    reconfigure(opened, verify_full=py("raise SystemExit(1)"))  # sw-factory.yaml is configuration, not a document
+    assert cli.main(["gate", "FEA-1", "--spot-check", SPOT, "--verified-by", str(report), "--verified-at", tested]) == 1
+    assert "not only documents changed" in (opened.item.path / "merge-gate.md").read_text(encoding="utf-8")

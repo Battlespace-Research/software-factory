@@ -16,14 +16,16 @@ from swfactory.verdict import BLOCKING_SEVERITIES, PRIOR_STATUSES, parse_review_
 
 LENSES = ["correctness", "security", "maintainability", "spec"]
 LENS_PLACEHOLDERS = {
-    "lens", "checklist", "task_id", "round", "diff_command", "spec_path", "prior_review_path", "nit_cap",
+    "lens", "checklist", "task_id", "round", "round_type", "diff_command", "spec_path", "prior_review_path", "nit_cap",
 }
 # The skill each lens reads as guidance (F18), inlined as {{reference_skill}}; security has none.
 REFERENCE_SKILLS = {"correctness": "tdd", "maintainability": "codebase-design", "spec": "domain-modeling"}
 # Placeholders only one lens prompt has: the spec lens also gets the project's domain files.
 EXTRA_PLACEHOLDERS = {"spec": {"domain_files"}}
-DOC_PLACEHOLDERS = {"document_path", "revision", "decisions_path", "prior_review_path"}
-TESTER_PLACEHOLDERS = {"work_id", "task_id", "commits", "verify_command", "demo_script", "report_path"}
+DOC_PLACEHOLDERS = {"document_path", "revision", "decisions_path", "prior_review_path", "doc_round_type"}
+TESTER_PLACEHOLDERS = {
+    "work_id", "task_id", "commits", "verify_command", "acceptance_check", "demo_script", "report_path",
+}
 REVIEW_PROMPTS = [f"lens-{lens}.md" for lens in LENSES] + ["document-review.md"]
 FINDINGS_HEADER = "| ID | Severity | Location | Finding | Fix |"
 
@@ -109,7 +111,7 @@ def test_document_review_placeholders():
 
 def test_tester_brief_placeholders():
     p = prompt("tester-brief.md")
-    assert required_placeholders(p) == {"work_id", "task_id", "commits", "verify_command", "demo_script", "report_path"}
+    assert required_placeholders(p) == TESTER_PLACEHOLDERS
 
 
 def test_maintainability_prompt_says_its_findings_never_block():
@@ -295,3 +297,109 @@ def test_reviewer_and_tester_tools(agent):
 
 def test_cli_commands_include_prompt():
     assert "prompt" in cli.COMMANDS
+
+
+# --------------------------------------------------------------------------- the round's type (F24)
+
+from swfactory.prompts import doc_round_type_text, round_type_text  # noqa: E402
+
+
+@pytest.mark.parametrize("rnd", [1, 2])
+def test_the_first_two_rounds_are_full_reviews(rnd):
+    assert "full review" in round_type_text(rnd) and "confirmation" not in round_type_text(rnd)
+    assert "full review" in doc_round_type_text(rnd)
+
+
+@pytest.mark.parametrize("rnd", [3, 4, 5, 6])
+def test_later_rounds_are_confirmation_rounds(rnd):
+    text = round_type_text(rnd)
+    assert f"Round {rnd} is a **confirmation round**" in text
+    assert "Look for nothing new" in text and "no new blocker or major" in text
+    assert "never makes the verdict CHANGES" in text  # a new minor or nit is a follow-up
+    assert "why that evidence is wrong" in text and "no longer applies" in text  # a decline with evidence stands
+    doc = doc_round_type_text(rnd)
+    assert "confirmation round" in doc and "why that evidence is wrong" in doc and "git diff" not in doc
+
+
+def test_a_full_review_round_is_full_whatever_its_number():
+    assert "full review" in round_type_text(6, full=True)
+
+
+def test_round_zero_is_not_a_round():
+    with pytest.raises(ValueError):
+        round_type_text(0)
+
+
+@pytest.mark.parametrize("name", REVIEW_PROMPTS)
+def test_review_prompts_carry_the_round_type_and_the_failure_case_rule(name):
+    text = prompt(name).read_text(encoding="utf-8")
+    assert "## This round" in text
+    assert ("{{doc_round_type}}" if name == "document-review.md" else "{{round_type}}") in text
+    if name != "lens-maintainability.md":  # its findings never block, so it has no blocker to calibrate
+        assert "**A blocker or major names its failure case**" in text and "minor at most" in text
+
+
+def render_lens(tmp_path, rnd: str, *extra: str) -> tuple[int, Path]:
+    out = tmp_path / f"r{rnd}.md"
+    sets = [item.replace("round=1", f"round={rnd}") for item in LENS_SETS]
+    code = cli.main([
+        "prompt", "render", str(prompt("lens-security.md")), "--from-review-md", str(review_md()),
+        "--lens", "security", *sets, *extra, "--out", str(out),
+    ])
+    return code, out
+
+
+def test_cli_render_fills_the_round_type_from_the_round(tmp_path):
+    code, out = render_lens(tmp_path, "1")
+    assert code == 0 and "Round 1 is a **full review**" in out.read_text(encoding="utf-8")
+    code, out = render_lens(tmp_path, "3")
+    assert code == 0 and "Round 3 is a **confirmation round**" in out.read_text(encoding="utf-8")
+
+
+def test_cli_render_full_review_makes_a_late_round_full(tmp_path):
+    code, out = render_lens(tmp_path, "4", "--full-review")
+    assert code == 0 and "Round 4 is a **full review**" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("rnd", ["0", "two", "-1"])
+def test_cli_render_refuses_a_bad_round(tmp_path, capsys, rnd):
+    code, out = render_lens(tmp_path, rnd)
+    assert code == 2 and "the round is a whole number" in capsys.readouterr().err and not out.exists()
+
+
+def test_cli_render_refuses_a_round_type_given_by_hand(tmp_path, capsys):
+    code, _ = render_lens(tmp_path, "1", "--set", "round_type=whatever")
+    assert code == 2 and "filled from --set round=N" in capsys.readouterr().err
+
+
+def test_cli_render_document_review_takes_a_round_it_does_not_print(tmp_path):
+    out = tmp_path / "doc.md"
+    code = cli.main([
+        "prompt", "render", str(prompt("document-review.md")), "--set", "document_path=spec.md", "--set", "revision=2",
+        "--set", "decisions_path=decisions.md", "--set", "prior_review_path=r2.md", "--set", "round=3",
+        "--out", str(out),
+    ])
+    assert code == 0 and "Round 3 is a **confirmation round**" in out.read_text(encoding="utf-8")
+
+
+def test_cli_render_document_review_needs_its_round(tmp_path, capsys):
+    out = tmp_path / "doc.md"
+    code = cli.main([
+        "prompt", "render", str(prompt("document-review.md")), "--set", "document_path=spec.md", "--set", "revision=2",
+        "--set", "decisions_path=decisions.md", "--set", "prior_review_path=none", "--out", str(out),
+    ])
+    assert code == 2 and "--set round=N for doc_round_type" in capsys.readouterr().err
+
+
+def test_cli_render_full_review_only_for_a_lens_prompt(tmp_path, capsys):
+    out = tmp_path / "brief.md"
+    args = ["prompt", "render", str(prompt("tester-brief.md")), "--full-review", "--out", str(out)]
+    for name in sorted(TESTER_PLACEHOLDERS):
+        args += ["--set", f"{name}=x"]
+    assert cli.main(args) == 2 and "--full-review" in capsys.readouterr().err
+
+
+def test_tester_brief_runs_the_acceptance_check_and_sets_flaky_tests_aside():
+    text = prompt("tester-brief.md").read_text(encoding="utf-8")
+    assert "**Acceptance check**" in text and "{{acceptance_check}}" in text
+    assert "sw-factory/baseline/flaky-tests.md" in text and "Any failure not on the list is a FAIL" in text

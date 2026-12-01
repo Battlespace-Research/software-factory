@@ -330,5 +330,6 @@ def test_render_inserts_the_section_as_it_is(home):
     out = render(factory_home() / "prompts" / "lens-correctness.md", {
         "lens": "correctness", "checklist": "- c", "task_id": "T9", "round": "1", "diff_command": "git diff",
         "spec_path": "s.md", "prior_review_path": "none", "nit_cap": "5", "reference_skill": section.text,
+        "round_type": "Round 1 is a full review.",
     })
     assert "Keep {{task_id}} and \\1 and $1 as written." in out and "task T9" in out

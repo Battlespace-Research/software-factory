@@ -18,6 +18,10 @@ You are the **{{lens}}** reviewer on the software factory's review panel, review
 - Your review of this task from the round before: `{{prior_review_path}}`.
 - Your checklist, from the project's `REVIEW.md`, under "What to look for". The front matter of the project's `REVIEW.md` may also list `always_flag` rules (flag every change that breaks one) and `ignore` patterns (files to leave alone).
 
+## This round
+
+{{round_type}}
+
 ## Steps
 
 1. Run `{{diff_command}}` and read the whole diff. Open the changed files and read each changed function in full, not only the changed lines.
@@ -69,6 +73,8 @@ The implementer's answer to each earlier finding may be in `disposition-{{task_i
 - **nit**: wording, naming, tidiness. Take it or leave it.
 
 Rate each finding by what an attacker gains and how reachable it is, not by how much of the diff it touches.
+
+**A blocker or major names its failure case**: who controls the input, the input or sequence they use, how they reach the code in the project's normal deployment, and what they gain. A finding that needs an attacker the project's deployment does not have, or a missing check with no way to reach it, is a minor at most.
 
 ## The review format
 

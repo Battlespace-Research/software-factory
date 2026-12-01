@@ -24,9 +24,11 @@ mode: {{mode}}
 approvers: {{approvers}}
 
 # The project's verify commands. Each exits 0 on success and non-zero on failure, and prints totals.
-#   quick: builds and tests what a task touched; run at every task.
-#   full:  the whole build and test suite; run by the tester, at milestone demos and at the merge gate.
-#          It compares its results with sw-factory/baseline/expected-failures.md.
+#   quick: builds and tests what a task touched; run at every task, and by each task's tester with the
+#          acceptance check the plan names for the task.
+#   full:  the whole build and test suite; run once per work item, at the merge gate, and at each Epic
+#          milestone demo. It compares its results with sw-factory/baseline/expected-failures.md; failures of
+#          the tests listed in sw-factory/baseline/flaky-tests.md are disregarded.
 verify:
   quick: {{verify_quick}}
   full: {{verify_full}}
@@ -37,13 +39,17 @@ builds: {{builds}}
 
 merge:
   # The most changed lines one merge may carry, not counting generated files. Over it, the work is split.
-  size_cap: 400
+  # Measured against the base with per-item branching; with single branching, over this item's own commits.
+  size_cap: 1000
   # Glob patterns of generated files that do not count against the cap, such as "**/*.g.cs".
   generated: []
 
 review:
-  # Review rounds allowed on one task. Failing the last round is a hard stop (third-failed-round).
-  max_rounds: 3
+  # Review rounds allowed on one task or document. Rounds 1 and 2 review the whole change; every later round only
+  # confirms that the round before's findings are resolved. CHANGES in the last round: the disposition is written,
+  # each unresolved blocker or major becomes a Fix follow-up, and the task carries on to its tester. A project that
+  # wants a stop there instead adds third-failed-round to hard_stops.
+  max_rounds: 5
 
 # Situations where the factory halts and asks the owner, in both modes. Remove an id only on purpose.
 hard_stops:
@@ -55,7 +61,6 @@ hard_stops:
   - auth-money-schema     # changes to authentication, money handling or database schemas
   - new-dependency        # a new third-party dependency
   - production-data       # touching production data
-  - third-failed-round    # a third failed review round on one task
   - business-assumption   # an assumption that is really a business decision
 
 # Per-role overrides of the factory's default roles (config/roles.yaml in the factory), merged field by field.

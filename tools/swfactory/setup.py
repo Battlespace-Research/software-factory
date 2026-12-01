@@ -211,8 +211,8 @@ class _Undo:
 def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
     """Scaffold the project at ``repo`` for the factory. Does not run git and does not commit.
 
-    Creates ``sw-factory.yaml``, ``REVIEW.md``, ``sw-factory/work/``, ``sw-factory/baseline/expected-failures.md`` and
-    ``sw-factory/lessons.md``; adds ``sw-factory/dashboard/`` to ``.gitignore`` unless it is already ignored; and puts the
+    Creates ``sw-factory.yaml``, ``REVIEW.md``, ``sw-factory/work/``, ``sw-factory/baseline/expected-failures.md``,
+    ``sw-factory/baseline/flaky-tests.md`` and ``sw-factory/lessons.md``; adds ``sw-factory/dashboard/`` to ``.gitignore`` unless it is already ignored; and puts the
     factory section between ``<!-- sw-factory:begin -->`` and ``<!-- sw-factory:end -->`` in ``CLAUDE.md`` and ``AGENTS.md``
     wherever they exist (both, new, when neither does: Claude Code reads ``CLAUDE.md`` and Codex reads
     ``AGENTS.md``), replacing a section already there.
@@ -234,8 +234,9 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
     review_md = repo / "REVIEW.md"
     project_folder = repo / PROJECT_FOLDER
     expected_failures = project_folder / "baseline" / "expected-failures.md"
+    flaky_tests = project_folder / "baseline" / "flaky-tests.md"
     lessons = project_folder / "lessons.md"
-    for path in (review_md, expected_failures, lessons):
+    for path in (review_md, expected_failures, flaky_tests, lessons):
         if path.exists():
             raise SetupError(f"{path} already exists; setup will not overwrite it (move it aside, then run setup again)")
     work_folder = project_folder / "work"
@@ -250,6 +251,7 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
     new_files = [
         (review_md, _template("REVIEW.md")),
         (expected_failures, _template("expected-failures.md")),
+        (flaky_tests, _template("flaky-tests.md")),
         (lessons, _template("lessons.md")),
     ]
 
@@ -317,7 +319,7 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
     created = [sw_factory_yaml, review_md]
     if work_folder in new_folders:
         created.append(work_folder)
-    created += [expected_failures, lessons]
+    created += [expected_failures, flaky_tests, lessons]
     created += [path for path, before, _ in edits if before is None]
     updated = [path for path, before, _ in edits if before is not None]
     return SetupResult(created=created, updated=updated, conflicts=conflicts)

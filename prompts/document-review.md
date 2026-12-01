@@ -17,6 +17,10 @@ You review a spec or a plan for the software factory before its owner approves i
 - Your review of the previous revision: `{{prior_review_path}}`.
 - Context, as you need it: the other files in the same work folder. `intent.md` holds the problem and the outcome wanted; when you review a plan, `spec.md` is the spec it must build; `research/` holds investigation notes.
 
+## This round
+
+{{doc_round_type}}
+
 ## Steps
 
 1. Read the document in full.
@@ -43,8 +47,10 @@ You review a spec or a plan for the software factory before its owner approves i
 - Every requirement in the spec is covered by at least one task, and every task traces back to the spec.
 - Task ids are stable: a task that splits gets a letter suffix, and ids are never renumbered.
 - Each task names its files, its interfaces and its tests, starts with a failing test, and ends with the verify command and a commit.
-- The order works: no task uses what a later task builds.
+- The order works: no task uses what a later task builds, and what a task needs from another work item or a shared machine is named.
 - Each task fits in one working session.
+- Each task names its acceptance check: the narrow check its tester runs beside the quick verify (a script's self-test, the one test lane it changes). The full verify runs once, at the merge gate (and at an Epic's milestone demos).
+- The plan rules the factory sets for risky tasks are met where they apply: a task whose script, stub or fake reproduces another system's rule lists every branch of that system's code it mirrors (file and line), each with a test case; a task that adds a store or cache with requests in flight lists every input its answer depends on and what happens to an answer that arrives after each one changes, each with a test; a task that moves a client to a receipt and a poll lists its timing cases (a failed or timed-out poll, the deadline against a read in flight, another writer between a read and a write, a write applied but its answer lost, an earlier attempt still settling), each with a test; work over more data than its tests runs once at full scale early (an Epic in its first milestone), and work that ends in a run on real data tries one real case by hand as soon as its code can.
 
 ## Earlier review
 
@@ -69,6 +75,8 @@ If it exists, read it after the document and the decisions, then:
 - **nit**: wording, naming, tidiness. Take it or leave it.
 
 Rate each finding by what it would cost if the document were built as written.
+
+**A blocker or major names its failure case**: what in the document leads to which wrong build, test or check, and who meets it (the implementer, the tester, a user). A finding without one, or a wish for more detail that a careful implementer would not need, is a minor at most.
 
 ## The review format
 

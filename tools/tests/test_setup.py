@@ -57,8 +57,9 @@ def test_setup_creates_files(repo):
     res = setup_project(repo, make_answers())
     assert (repo / "sw-factory.yaml").exists() and (repo / "REVIEW.md").exists()
     assert (repo / "sw-factory/baseline/expected-failures.md").exists()
+    assert (repo / "sw-factory/baseline/flaky-tests.md").is_file()
     assert load_project_config(repo / "sw-factory.yaml").verify_full == "pytest"
-    assert load_review_md(repo / "REVIEW.md").tracks["fix"] == ["correctness", "security"]
+    assert load_review_md(repo / "REVIEW.md").tracks["fix"] == ["correctness"]
     assert (repo / "sw-factory/work").is_dir()
     assert (repo / "sw-factory/lessons.md").is_file()
     assert (repo / ".gitignore").read_text(encoding="utf-8") == "sw-factory/dashboard/\n"
@@ -68,6 +69,7 @@ def test_setup_creates_files(repo):
         "REVIEW.md",
         "sw-factory/work",
         "sw-factory/baseline/expected-failures.md",
+        "sw-factory/baseline/flaky-tests.md",
         "sw-factory/lessons.md",
         ".gitignore",
         "CLAUDE.md",
@@ -94,12 +96,12 @@ def test_sw_factory_yaml_writes_every_default_explicitly(repo):
     assert data["version"] == 1
     assert data["hard_stops"] == DEFAULT_HARD_STOPS
     assert data["roles"] == {} and data["github_mirror"] is False
-    assert data["merge"] == {"size_cap": 400, "generated": []}
-    assert data["review"] == {"max_rounds": 3}
+    assert data["merge"] == {"size_cap": 1000, "generated": []}
+    assert data["review"] == {"max_rounds": 5}
     assert data["work_branch"] is None and data["builds"] == "allow" and data["mode"] == "review"
     assert "#" in text  # every key is explained by a comment
     cfg = load_project_config(repo / "sw-factory.yaml")
-    assert (cfg.size_cap, cfg.max_rounds, cfg.hard_stops) == (400, 3, DEFAULT_HARD_STOPS)
+    assert (cfg.size_cap, cfg.max_rounds, cfg.hard_stops) == (1000, 5, DEFAULT_HARD_STOPS)
 
 
 def test_single_branching_writes_the_work_branch_and_per_item_writes_null(repo, tmp_path):
@@ -187,9 +189,15 @@ def test_review_md_template_loads_with_the_default_lenses(repo):
     cfg = load_review_md(repo / "REVIEW.md")
     assert list(cfg.lenses) == ["correctness", "security", "maintainability", "spec"]
     assert cfg.tracks == {
-        "fix": ["correctness", "security"],
-        "feature": ["correctness", "security", "maintainability"],
+        "fix": ["correctness"],
+        "feature": ["correctness", "security", "maintainability", "spec"],
         "epic": ["correctness", "security", "maintainability", "spec"],
+    }
+    # F26: a Feature's security lens runs on a security surface, maintainability above 300 lines of code, spec on its
+    # last task; an Epic's maintainability lens runs on each milestone's last task.
+    assert {track: {lens: str(rule) for lens, rule in rules.items()} for track, rules in cfg.when.items()} == {
+        "feature": {"security": "surface", "maintainability": "code-lines>300", "spec": "last-task"},
+        "epic": {"maintainability": "last-task"},
     }
     assert (cfg.nit_cap, cfg.ignore, cfg.always_flag) == (5, [], [])
     assert check_panel_vendor_mix(cfg, load_role_table(factory_home() / "config/roles.yaml")) == []
@@ -260,7 +268,10 @@ def test_setup_refuses_when_sw_factory_yaml_exists_whatever_it_holds(repo):
     assert tree(repo) == {"sw-factory.yaml"}
 
 
-@pytest.mark.parametrize("name", ["REVIEW.md", "sw-factory/lessons.md", "sw-factory/baseline/expected-failures.md"])
+@pytest.mark.parametrize(
+    "name",
+    ["REVIEW.md", "sw-factory/lessons.md", "sw-factory/baseline/expected-failures.md", "sw-factory/baseline/flaky-tests.md"],
+)
 def test_setup_will_not_overwrite_an_existing_file(repo, name):
     put(repo / name, "the project's own text\n")
     with pytest.raises(SetupError, match=r"already exists"):
@@ -656,7 +667,7 @@ def test_cli_setup_prints_the_result_as_json(repo, monkeypatch, capsys):
     assert run_cli(monkeypatch, repo, *BASE_ARGV) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["created"] == ["sw-factory.yaml", "REVIEW.md", "sw-factory/work", "sw-factory/baseline/expected-failures.md",
-                              "sw-factory/lessons.md", ".gitignore"]
+                              "sw-factory/baseline/flaky-tests.md", "sw-factory/lessons.md", ".gitignore"]
     assert out["updated"] == ["AGENTS.md"]
     assert out["conflicts"] == ["AGENTS.md:1: - Do not build the solution."]
     assert load_project_config(repo / "sw-factory.yaml").approvers == ["owner"]

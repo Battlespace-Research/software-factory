@@ -36,11 +36,28 @@ from swfactory.config import (
 )
 from swfactory.gitutil import GitError
 from swfactory.mergegate import run_gate, write_gate_report
-from swfactory.panel import combine, latest_passing_commit, lenses_to_run, render_panel_summary, write_panel_summary
-from swfactory.prompts import MissingValue, render, required_placeholders
+from swfactory.panel import (
+    code_lines,
+    combine,
+    latest_reviewed_commit,
+    lenses_to_run,
+    render_panel_summary,
+    rule_lenses,
+    write_panel_summary,
+)
+from swfactory.prompts import (
+    DOC_ROUND_TYPE,
+    ROUND,
+    ROUND_TYPE,
+    MissingValue,
+    doc_round_type_text,
+    render,
+    required_placeholders,
+    round_type_text,
+)
 from swfactory.readiness import SKILL_FILE, SkillHost, check_readiness, find_installed_skills, skill_search_paths
 from swfactory.reference import NONE, ReferenceError, none_section, reference_markers, reference_section
-from swfactory.reviewmd import load_review_md
+from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
 from swfactory.setup import SetupAnswers, SetupError, setup_project
 from swfactory.tracks import TRACK_PREFIX, find_project_root, track_for_id
@@ -177,24 +194,53 @@ def _print_text(text: str) -> None:
     sys.stdout.write(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
 
 
+def _task_lenses(
+    args: argparse.Namespace, work_dir: Path, head: str | None = None
+) -> tuple[ReviewConfig, list[str], dict[str, str], list[str]]:
+    """The project's REVIEW.md, the lenses of the work item's track that its ``when`` rules let review this task,
+    those they keep off (lens -> why) and those that review the whole item's change (F26). ``head`` is the commit
+    under review (HEAD when None), measured from ``--start`` for a ``code-lines`` rule."""
+    track = track_for_id(work_dir.resolve().name)
+    root = find_project_root(work_dir)
+    cfg = load_review_md(root / "REVIEW.md")
+    lenses = cfg.tracks.get(track)
+    if lenses is None:
+        raise ConfigError([f"{root / 'REVIEW.md'} lists no lenses for the '{track}' track (add it under tracks)"])
+    rules = cfg.when.get(track, {})
+    lines = None
+    if any(rule.kind == "code-lines" for rule in rules.values()):
+        if args.start is None:
+            raise ValueError(
+                f"REVIEW.md runs a lens of the {track} track only above a number of lines of code: "
+                "pass --start <the commit the change starts from>"
+            )
+        project = load_project_config(root / PROJECT_CONFIG)
+        lines = code_lines(root, args.start, head or "HEAD", [*project.generated, *cfg.ignore])
+    run, off, whole = rule_lenses(lenses, rules, args.surface, args.last_task, lines)
+    if not run:
+        raise ValueError(f"no lens of the {track} track runs on this task ({', '.join(off)} are kept off by their rules)")
+    return cfg, run, off, whole
+
+
 def _cmd_panel_lenses(args: argparse.Namespace) -> int:
-    """Print the lenses to run in this round, one per line, then a ``# carried`` comment line per carried lens."""
+    """Print the lenses to run in this round, one per line, then comment lines: ``# whole change`` for a lens that
+    reviews the whole item's change, ``# carried`` per carried lens and ``# not run`` per lens its rule keeps off."""
     work_dir: Path = args.work_dir
     if not work_dir.is_dir():
         return _print_problems([f"{work_dir} is not a folder"])
     try:
-        track = track_for_id(work_dir.resolve().name)
-        root = find_project_root(work_dir)
-        cfg = load_review_md(root / "REVIEW.md")
-        lenses = cfg.tracks.get(track)
-        if lenses is None:
-            raise ConfigError([f"{root / 'REVIEW.md'} lists no lenses for the '{track}' track (add it under tracks)"])
+        cfg, lenses, off, whole = _task_lenses(args, work_dir)
         run, carried = lenses_to_run(work_dir, args.task, args.round, lenses, args.fresh, cfg.nit_cap)
     except ConfigError as err:
         return _print_problems(err.problems)
-    except (ValueError, OSError) as err:
+    except (ValueError, OSError, GitError) as err:
         return _print_problems([str(err)])
-    _print_text("".join(f"{lens}\n" for lens in run) + "".join(f"# carried: {lens} (passed in round {r})\n" for lens, r in carried.items()))
+    _print_text(
+        "".join(f"{lens}\n" for lens in run)
+        + "".join(f"# whole change: {lens} (from the start of the item, or of the Epic milestone)\n" for lens in whole if lens in run)
+        + "".join(f"# carried: {lens} (passed in round {r})\n" for lens, r in carried.items())
+        + "".join(f"# not run: {lens} ({why})\n" for lens, why in off.items())
+    )
     return 0
 
 
@@ -203,18 +249,13 @@ def _cmd_panel_combine(args: argparse.Namespace) -> int:
     if not work_dir.is_dir():
         return _print_problems([f"{work_dir} is not a folder"])
     try:
-        track = track_for_id(work_dir.resolve().name)
-        root = find_project_root(work_dir)
-        cfg = load_review_md(root / "REVIEW.md")
-        lenses = cfg.tracks.get(track)
-        if lenses is None:
-            raise ConfigError([f"{root / 'REVIEW.md'} lists no lenses for the '{track}' track (add it under tracks)"])
-        commit = args.commit if args.commit is not None else _head_commit(root)
-        result = combine(work_dir, args.task, args.round, lenses, commit, cfg.nit_cap, fresh=args.fresh)
+        cfg, lenses, off, _ = _task_lenses(args, work_dir, args.commit)
+        commit = args.commit if args.commit is not None else _head_commit(find_project_root(work_dir))
+        result = combine(work_dir, args.task, args.round, lenses, commit, cfg.nit_cap, fresh=args.fresh, not_run=off)
         path = write_panel_summary(work_dir, args.task, args.round, result)
     except ConfigError as err:
         return _print_problems(err.problems)
-    except (ValueError, OSError, RuntimeError) as err:
+    except (ValueError, OSError, RuntimeError, GitError) as err:
         return _print_problems([str(err)])
     _print_text(render_panel_summary(result))
     _print_text(f"wrote {path}\n")
@@ -308,7 +349,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
         if reviewed is None:
-            reviewed = latest_passing_commit(item.path)
+            reviewed = latest_reviewed_commit(item.path, cfg.max_rounds)
             if reviewed is None:  # exit 1, like a failed gate: the work is not ready to merge
                 print(
                     f"no passing panel summary found for {item.id} under {item.path / 'reviews'} "
@@ -316,8 +357,20 @@ def _cmd_gate(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+        if (args.verified_by is None) != (args.verified_at is None):
+            return _print_problems(["--verified-by and --verified-at go together: the report and the commit it tested"])
+        if args.verified_by is not None and args.no_verify:
+            return _print_problems(["--verified-by cites an earlier run; leave out --no-verify"])
+        verified = (args.verified_by, args.verified_at) if args.verified_by is not None else None
         report = run_gate(
-            root, cfg, item, reviewed, args.spot_check, run_verify=not args.no_verify, builds_approved=args.builds_approved
+            root,
+            cfg,
+            item,
+            reviewed,
+            args.spot_check,
+            run_verify=not args.no_verify,
+            builds_approved=args.builds_approved,
+            verified=verified,
         )
         path = write_gate_report(item.path, report)
     except ConfigError as err:
@@ -466,6 +519,8 @@ def _prompt_values(args: argparse.Namespace) -> tuple[dict[str, str], dict[str, 
             problems.append(f"--set {name} is given twice")
         if name == _REFERENCE_PLACEHOLDER:
             problems.append(f"--set {name}: the reference skill is filled by --reference-skill NAME (or none)")
+        if name in (ROUND_TYPE, DOC_ROUND_TYPE):
+            problems.append(f"--set {name}: the round's type is filled from --set round=N (and --full-review)")
         values[name], source[name] = value, f"--set {name}"
     if (args.from_review_md is None) != (args.lens is None):
         problems.append("--from-review-md and --lens go together: the lens names the checklist to fill")
@@ -491,13 +546,35 @@ def _prompt_values(args: argparse.Namespace) -> tuple[dict[str, str], dict[str, 
     return values, source, problems
 
 
+def _round_type_value(values: dict[str, str], full_review: bool, document: bool) -> tuple[str | None, list[str]]:
+    """The text that fills ``{{round_type}}`` (or ``{{doc_round_type}}`` for a ``document``), from the ``round``
+    value (F24), or the problems that stop it."""
+    raw = values.get(ROUND)
+    if raw is None:
+        return None, []  # reported as a missing value, with a hint
+    if not raw.isascii() or not raw.isdigit() or int(raw) < 1:
+        return None, [f"--set round={raw}: the round is a whole number, 1 or more"]
+    return (doc_round_type_text(int(raw)) if document else round_type_text(int(raw), full=full_review)), []
+
+
 def _cmd_prompt_render(args: argparse.Namespace) -> int:
     values, source, problems = _prompt_values(args)
     if problems:
         return _print_problems(problems)
     template = _template_path(args.template)
     try:
-        unused = sorted(values.keys() - required_placeholders(template))
+        placeholders = required_placeholders(template)
+        kind = next((name for name in (ROUND_TYPE, DOC_ROUND_TYPE) if name in placeholders), None)
+        if kind is not None:
+            text, round_problems = _round_type_value(values, args.full_review, kind == DOC_ROUND_TYPE)
+            if round_problems:
+                return _print_problems(round_problems)
+            if text is not None:
+                values[kind], source[kind] = text, "--set round"
+            placeholders = placeholders | {ROUND}  # the round fills the round's type even where the text never names it
+        if args.full_review and kind != ROUND_TYPE:
+            return _print_problems([f"--full-review: {template.name} has no {{{{{ROUND_TYPE}}}}} placeholder"])
+        unused = sorted(values.keys() - placeholders)
         if unused:  # a typo, or the wrong template: either way the prompt would not say what the caller meant
             return _print_problems(
                 [f"{template.name} has no {{{{{name}}}}} placeholder (given by {source[name]})" for name in unused]
@@ -505,6 +582,8 @@ def _cmd_prompt_render(args: argparse.Namespace) -> int:
         text = render(template, values)
     except MissingValue as err:
         hint = "pass --set NAME=VALUE for each"
+        for name in {ROUND_TYPE, DOC_ROUND_TYPE} & set(err.names):
+            hint += f", and --set round=N for {name}"
         if _REFERENCE_PLACEHOLDER in err.names:
             hint += ", and --reference-skill NAME (or none) for reference_skill"
         return _print_problems([f"{err} ({hint})"])
@@ -613,6 +692,24 @@ def build_parser() -> argparse.ArgumentParser:
     lenses_cmd.add_argument("--task", required=True, metavar="T", help="the task id")
     lenses_cmd.add_argument("--round", required=True, type=int, metavar="N", help="the review round, 1 or more")
     lenses_cmd.add_argument("--fresh", action="store_true", help="every lens (a merge-gate re-review)")
+    for sub in (combine_cmd, lenses_cmd):  # REVIEW.md's when rules (F26): pass the same to both commands
+        sub.add_argument(
+            "--surface",
+            action="store_true",
+            help="the task touches a security surface (a network surface, authentication, secrets, input from outside "
+            "the program, containers or deployment charts): runs a lens whose when rule is 'surface'",
+        )
+        sub.add_argument(
+            "--last-task",
+            action="store_true",
+            help="this is the item's last task (in an Epic, the milestone's last task): runs a lens whose when rule is "
+            "'last-task', over the whole item's (milestone's) change",
+        )
+        sub.add_argument(
+            "--start",
+            metavar="SHA",
+            help="the commit the task's change starts from, for a lens whose when rule is 'code-lines>N'",
+        )
     lenses_cmd.set_defaults(handler=_cmd_panel_lenses)
 
     work = commands.add_parser("work", help="open work items and read or update their Status line")
@@ -690,9 +787,18 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument(
         "--reviewed-commit",
         metavar="SHA",
-        help="the commit the panel passed (default: the commit of the newest passing panel summary of the work item)",
+        help="the commit the panel passed (default: the commit of the newest panel summary of the work item that "
+        "passed, or that ended the last allowed round with its disposition written)",
     )
     gate.add_argument("--no-verify", action="store_true", help="skip the full verify command (reported as skipped)")
+    gate.add_argument(
+        "--verified-by",
+        metavar="REPORT",
+        help="a committed report of an earlier full verify run that passed (a tester's or demo report, a verify note "
+        "or a merge-gate.md): with --verified-at, the gate checks it and cites it instead of running the command "
+        "again, when only documents changed since",
+    )
+    gate.add_argument("--verified-at", metavar="SHA", help="the commit the run cited by --verified-by tested")
     gate.add_argument(
         "--builds-approved",
         action="store_true",
@@ -852,6 +958,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="PATH",
         help="the home folder that holds the host's skill folders (default: the user's home)",
+    )
+    render_cmd.add_argument(
+        "--full-review",
+        action="store_true",
+        help="the round reviews the whole change whatever its number (a merge-gate re-review): fills {{round_type}} "
+        "as a full review; without it, rounds after the second are confirmation rounds",
     )
     render_cmd.add_argument("--out", required=True, type=Path, metavar="FILE", help="where the prompt is written (UTF-8)")
     render_cmd.set_defaults(handler=_cmd_prompt_render)

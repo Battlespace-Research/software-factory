@@ -2,11 +2,20 @@
 # The lenses a review can use. Each one needs a "## Lens: <name>" section below, and its name is lower case.
 # Add a project lens (for example ux or performance) here, with a section below.
 lenses: [correctness, security, maintainability, spec]
-# Which lenses run on each track.
+# Which lenses may run on each track.
 tracks:
-  fix: [correctness, security]
-  feature: [correctness, security, maintainability]
+  fix: [correctness]
+  feature: [correctness, security, maintainability, spec]
   epic: [correctness, security, maintainability, spec]
+# When a lens of a track runs. A lens not named here runs on every task of its track.
+#   surface:       only when the task touches a security surface: a network surface, authentication, secrets,
+#                  input from outside the program, containers or deployment charts.
+#   last-task:     only on the item's last task (in an Epic, each milestone's last task), over the whole item's
+#                  (milestone's) change.
+#   code-lines>N:  only when the task changes more than N lines of code (tests and documents not counted).
+when:
+  feature: {security: surface, maintainability: code-lines>300, spec: last-task}
+  epic: {maintainability: last-task}
 # The most nit-level findings one review may report.
 nit_cap: 5
 # Glob patterns of files reviewers leave alone, such as generated code.

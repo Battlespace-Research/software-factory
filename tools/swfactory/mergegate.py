@@ -5,16 +5,19 @@
 1. ``base-merged``: the base branch is already merged into the branch being merged.
 2. ``reviewed-commit``: HEAD is the commit the review panel passed (or later commits changed nothing but
    factory bookkeeping under ``sw-factory/work/``, or only took the base's files that the work does not change:
-   a merge of the base after the review), and no tracked file has uncommitted changes.
+   a merge of the base after the review, or only changed other work items' files and the project's rule files,
+   none of them this item's: F29), and no tracked file has uncommitted changes.
 3. ``size-cap``: the change is under the project's line cap. Generated files, binaries and everything under
-   ``sw-factory/work/`` (the factory's own specs, plans and notes, not product code) do not count.
+   ``sw-factory/work/`` (the factory's own specs, plans and notes, not product code) do not count. With ``single``
+   branching the long-lived work branch is not measured against the base: only this item's own change is (F29).
 4. ``id-unused-on-base``: no work folder on the base uses this work id (two branches took the same id). The
    item's own folder, ``<ID>-<slug>`` exactly, is not counted: an Epic merges once per milestone.
-5. ``verify-full``: the project's full verify command passes.
+5. ``verify-full``: the project's full verify command passes; or, cited with ``verified``, an earlier run passed on
+   a commit after which only documents changed, so the gate does not run it again (F27).
 6. ``spot-check``: someone checked one acceptance criterion by hand and said so.
 
 ``write_gate_report`` writes the result to ``merge-gate.md`` in the work folder; its first line is
-``GATE: PASS`` or ``GATE: FAIL``. The gate only reads the repository and runs the verify command. It never
+``GATE: PASS`` or ``GATE: FAIL`` and its second ``Commit: <HEAD>``, the commit the checks ran on. The gate only reads the repository and runs the verify command. It never
 fetches: the base is read from ``origin/<base>`` when that ref exists (the skill fetches before it runs the
 gate) and from the local ``<base>`` otherwise.
 """
@@ -31,6 +34,7 @@ from pathlib import Path
 
 from swfactory.config import ProjectConfig
 from swfactory.gitutil import GitError, ref_exists, run_git
+from swfactory.paths import commits_by_item, is_document, is_rule_file
 from swfactory.workitems import WORK_ROOT_GIT, WorkItem, ids_in_use, with_letter_suffix
 
 __all__ = ["GATE_FILE", "GateCheck", "GateReport", "render_gate_report", "run_gate", "write_gate_report"]
@@ -55,10 +59,11 @@ class GateCheck:
 
 @dataclass
 class GateReport:
-    """The checks in the order they ran, and whether every one held."""
+    """The checks in the order they ran, whether every one held, and the commit they ran on."""
 
     checks: list[GateCheck]
     ok: bool
+    commit: str = ""
 
 
 # --------------------------------------------------------------------------- the base branch
@@ -140,26 +145,61 @@ def _changed_files(repo: Path, start: str, end: str) -> set[str]:
     return {path for path in listing.split("\0") if path}
 
 
-def _only_the_base(repo: Path, reviewed: str, base: _BaseRef, outside: list[str]) -> bool:
-    """Whether the product files changed since the review (``outside``) only took the base's: each is now exactly
-    as on the base (HEAD and the base do not differ there) and none is a file the work itself changes (between
-    the reviewed commit and its merge-base with the base). Then the work's own change is the one the panel passed,
+def _base_files(repo: Path, reviewed: str, base: _BaseRef, outside: list[str]) -> set[str]:
+    """The product files changed since the review (``outside``) that only took the base's: each is now exactly as
+    on the base (HEAD and the base do not differ there) and is not a file the work itself changes (between the
+    reviewed commit and its merge-base with the base). For those, the work's own change is the one the panel passed,
     byte for byte, and what the base brought in is the base's own reviewed code; how the two fit together is the
     full verify's to show, which the gate runs."""
     differs_from_base = _changed_files(repo, base.full, "HEAD")
     fork = run_git(repo, "merge-base", base.full, reviewed)
     own = _changed_files(repo, fork, reviewed)
-    return not any(path in differs_from_base or path in own for path in outside)
+    return {path for path in outside if path not in differs_from_base and path not in own}
 
 
-def _since_the_review(repo: Path, head: str, reviewed: str, base: _BaseRef | None = None) -> tuple[str | None, str | None]:
+def _item_files(repo: Path, item_id: str) -> set[str]:
+    """Every path a commit of this work item (its ``Factory-Work`` trailer names the item) has changed."""
+    return {path for _, ids, paths in commits_by_item(repo, "HEAD") if item_id in ids for path in paths}
+
+
+def _other_work(repo: Path, reviewed: str, item_id: str, outside: list[str]) -> dict[str, str]:
+    """The paths changed since the review that belong to other work (F29), each with what it belongs to: a rule
+    file of the project, or other work items whose commits alone changed it since the review. None of them may be a
+    file this item's own commits change; a path also changed by a commit that names no work item is not other work."""
+    if not outside:
+        return {}
+    own = _item_files(repo, item_id)
+    changed_by: dict[str, set[str]] = {}
+    unnamed: set[str] = set()
+    for _, ids, paths in commits_by_item(repo, f"{reviewed}..HEAD"):
+        for path in paths:
+            if ids:
+                changed_by.setdefault(path, set()).update(ids)
+            else:
+                unnamed.add(path)
+    other: dict[str, str] = {}
+    for path in outside:
+        if path in own:
+            continue
+        if is_rule_file(path):
+            other[path] = "rule file"
+        elif path in changed_by and path not in unnamed and item_id not in changed_by[path]:
+            other[path] = ", ".join(sorted(changed_by[path]))
+    return other
+
+
+def _since_the_review(
+    repo: Path, head: str, reviewed: str, base: _BaseRef | None = None, item_id: str | None = None
+) -> tuple[str | None, str | None]:
     """How HEAD relates to the reviewed commit: ``(problem, None)`` or ``(None, what to say when it is fine)``.
 
     Fine when they are the same commit, or when the reviewed commit is an ancestor of HEAD and the commits
     since changed only paths under ``sw-factory/work/``: the factory commits its bookkeeping (panel summaries, the
     tester report, progress notes, approvals, this gate's report) after a review has passed, and none of that
     is product code the panel would have to look at again. Also fine when the product files they changed only
-    took the base's (``_only_the_base``): a merge of the base after the review, which needs no new review round.
+    took the base's (``_base_files``): a merge of the base after the review, which needs no new review round; or
+    belong to other work (``_other_work``): other work items' files and the project's rule files, none of them this
+    item's (F29).
     """
     if head == reviewed:
         return None, f"HEAD {head[:12]} is the commit the panel passed"
@@ -171,11 +211,24 @@ def _since_the_review(repo: Path, head: str, reviewed: str, base: _BaseRef | Non
         )
     later = int(run_git(repo, "rev-list", "--count", f"{reviewed}..HEAD"))
     outside = [path for path in _paths_changed_since(repo, reviewed) if not path.startswith(WORK_ROOT_GIT)]
-    if outside and base is not None and _only_the_base(repo, reviewed, base, outside):
+    from_base = _base_files(repo, reviewed, base, outside) if outside and base is not None else set()
+    other = _other_work(repo, reviewed, item_id, [p for p in outside if p not in from_base]) if item_id else {}
+    if outside and all(path in from_base for path in outside):
         return None, (
             f"HEAD is {later} commit(s) after the reviewed commit; the {len(outside)} product file(s) they changed are "
             f"{base.label}'s, none of them changed by this work, so its own change is the one reviewed "
             f"(reviewed {reviewed[:12]}, HEAD {head[:12]})"
+        )
+    if outside and all(path in from_base or path in other for path in outside):
+        parts = []
+        if from_base:
+            parts.append(f"{len(from_base)} are {base.label}'s, none of them changed by this work")
+        if other:
+            named = [f"{path} ({other[path]})" for path in outside if path in other]
+            parts.append(f"{len(other)} belong to other work, none of them this item's: {_name_paths(named)}")
+        return None, (
+            f"HEAD is {later} commit(s) after the reviewed commit; of the {len(outside)} product file(s) they changed, "
+            f"{'; '.join(parts)}; so its own change is the one reviewed (reviewed {reviewed[:12]}, HEAD {head[:12]})"
         )
     if outside:
         return (
@@ -189,7 +242,9 @@ def _since_the_review(repo: Path, head: str, reviewed: str, base: _BaseRef | Non
     )
 
 
-def _reviewed_commit(repo: Path, reviewed_commit: str, refs: list[_BaseRef] | None = None) -> tuple[bool, str]:
+def _reviewed_commit(
+    repo: Path, reviewed_commit: str, refs: list[_BaseRef] | None = None, item_id: str | None = None
+) -> tuple[bool, str]:
     """HEAD is the commit the panel passed (see ``_since_the_review``), and no tracked file differs from HEAD:
     the full verify runs on the working tree, so an uncommitted change would let it pass on something that is
     not in the merged commit. Both kinds of failure are reported together."""
@@ -205,7 +260,7 @@ def _reviewed_commit(repo: Path, reviewed_commit: str, refs: list[_BaseRef] | No
         except GitError:
             problems.append(f"the reviewed commit {wanted} is not a commit in this repository")
         else:
-            problem, fine = _since_the_review(repo, head, reviewed, refs[0] if refs else None)
+            problem, fine = _since_the_review(repo, head, reviewed, refs[0] if refs else None, item_id)
             if problem:
                 problems.append(problem)
     modified = _modified_tracked_files(repo)
@@ -248,14 +303,37 @@ def _changed_lines(numstat: str, generated: list[str]) -> int:
     return total
 
 
-def _size_cap(repo: Path, cfg: ProjectConfig, refs: list[_BaseRef]) -> tuple[bool, str]:
+def _item_numstat(repo: Path, item_id: str) -> str | None:
+    """``git diff --numstat -z`` of this item's own change on a long-lived work branch: from the commit before its
+    first commit to HEAD, over the paths its own commits changed. None when no commit names the item."""
+    commits = [(sha, paths) for sha, ids, paths in commits_by_item(repo, "HEAD") if item_id in ids]
+    if not commits:
+        return None
+    paths = sorted({path for _, changed in commits for path in changed})
+    first = commits[0][0]
+    start = f"{first}^" if _has_parent(repo, first) else run_git(repo, "hash-object", "-t", "tree", "--stdin")
+    if not paths:
+        return ""
+    return run_git(repo, "diff", "--numstat", "-z", "-M", start, "HEAD", "--", *paths)
+
+
+def _has_parent(repo: Path, sha: str) -> bool:
+    return len(run_git(repo, "rev-list", "--parents", "-n", "1", sha).split()) > 1
+
+
+def _size_cap(repo: Path, cfg: ProjectConfig, refs: list[_BaseRef], item_id: str | None = None) -> tuple[bool, str]:
     if not refs:
         return _missing_base(cfg.base_branch)
-    # ``base...HEAD`` is the change since the two diverged, so what the base gained since is not counted.
-    # ``-M`` makes a moved file cost only its edits whatever the user's ``diff.renames`` says.
-    numstat = run_git(repo, "diff", "--numstat", "-z", "-M", f"{refs[0].full}...HEAD")
+    numstat = _item_numstat(repo, item_id) if cfg.branching == "single" and item_id else None
+    if numstat is None:
+        # ``base...HEAD`` is the change since the two diverged, so what the base gained since is not counted.
+        # ``-M`` makes a moved file cost only its edits whatever the user's ``diff.renames`` says.
+        numstat = run_git(repo, "diff", "--numstat", "-z", "-M", f"{refs[0].full}...HEAD")
+        what = ""
+    else:
+        what = f"{item_id}'s own commits; "
     lines = _changed_lines(numstat, cfg.generated)
-    measured = f"{lines} lines (cap {cfg.size_cap})"
+    measured = f"{what}{lines} lines (cap {cfg.size_cap})"
     if lines <= cfg.size_cap:
         return True, measured
     return False, f"{measured}; split the work"
@@ -294,7 +372,62 @@ def _id_unused(repo: Path, cfg: ProjectConfig, item: WorkItem, refs: list[_BaseR
     return False, f"{item.id} is already used by {taken}{suggestion}"
 
 
-def _verify_full(repo: Path, cfg: ProjectConfig, run_verify: bool, builds_approved: bool) -> tuple[bool, str]:
+def _earlier_run_passed(text: str, sha: str) -> str | None:
+    """Why the report ``text`` does not show a full verify run that passed on ``sha``, or None when it does: a
+    tester's or demo report (``RESULT: PASS``) or a verify note (``VERIFY: PASS``) that names the commit, or a merge
+    gate report (``GATE: ...``, ``Commit: <sha>``) whose verify-full check ran and passed."""
+    lines = text.replace("\r\n", "\n").removeprefix("\ufeff").split("\n")
+    first = lines[0].strip() if lines else ""
+    if first in ("RESULT: PASS", "VERIFY: PASS"):
+        return None if sha[:12] in text else f"it does not name the commit {sha[:12]}"
+    if first.startswith("GATE: "):
+        if len(lines) < 2 or lines[1].strip() != f"Commit: {sha}":
+            return f"its Commit line is not {sha}"
+        verify = next((line for line in lines if line.startswith("- verify-full: ")), "")
+        if not verify.startswith(f"- verify-full: ok {_DASH} ") or verify.endswith(f"{_DASH} skipped") or "not run again" in verify:
+            return "its verify-full check did not run and pass"
+        return None
+    return "its first line is not RESULT: PASS, VERIFY: PASS or a gate's GATE: line"
+
+
+def _cited_run(repo: Path, report: str, sha: str) -> tuple[bool, str]:
+    """The verify-full check when an earlier passing run is cited (F27): it passed on ``sha``, as ``report`` (a file
+    git tracks) records, and only documents changed between ``sha`` and HEAD, so running it again would show nothing
+    new."""
+    path = Path(report)
+    full = path if path.is_absolute() else repo / path
+    try:
+        relative = full.resolve().relative_to(Path(repo).resolve()).as_posix()
+    except ValueError:
+        return False, f"the cited report {report} is not in this repository"
+    if not run_git(repo, "ls-files", "--", relative):
+        return False, f"the cited report {relative} is not committed"
+    try:
+        text = full.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        return False, f"cannot read the cited report {relative}: {err}"
+    try:
+        commit = run_git(repo, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
+    except GitError:
+        return False, f"the cited commit {sha} is not a commit in this repository"
+    why = _earlier_run_passed(text, commit)
+    if why:
+        return False, f"the cited report {relative} does not show a passing full run on {commit[:12]}: {why}"
+    if int(run_git(repo, "rev-list", "--count", f"HEAD..{commit}")) != 0:
+        return False, f"the cited commit {commit[:12]} is not an ancestor of HEAD"
+    changed = sorted(_changed_files(repo, commit, "HEAD"))
+    code = [path for path in changed if not is_document(path)]
+    if code:
+        return False, f"not only documents changed since {commit[:12]}, so run it again: {_name_paths(code)}"
+    since = f"only documents changed since: {_name_paths(changed)}" if changed else "nothing changed since"
+    return True, f"not run again: {relative} shows it passed on {commit}; {since}"
+
+
+def _verify_full(
+    repo: Path, cfg: ProjectConfig, run_verify: bool, builds_approved: bool, verified: tuple[str, str] | None = None
+) -> tuple[bool, str]:
+    if verified is not None:
+        return _cited_run(repo, *verified)
     if not run_verify:
         return True, "skipped"
     if cfg.builds == "ask" and not builds_approved:
@@ -335,25 +468,32 @@ def run_gate(
     spot_check: str,
     run_verify: bool = True,
     builds_approved: bool = False,
+    verified: tuple[str, str] | None = None,
 ) -> GateReport:
     """Run every check for ``item`` in the project at ``repo`` (its root, with the branch to merge checked
     out) and return the report; a check that fails does not stop the ones after it.
 
     ``reviewed_commit`` is the commit the panel passed. ``run_verify=False`` skips the full verify command.
     With ``builds: ask`` in the project settings the command only runs when ``builds_approved`` is true.
+    ``verified`` is ``(report, commit)``: an earlier full run that passed on ``commit``, which the gate checks and
+    cites instead of running the command again (F27).
     A problem with the repository fails the check that hit it, with the reason as its detail.
     """
     repo = Path(repo)
     refs = _base_refs(repo, cfg.base_branch)
+    try:
+        head = run_git(repo, "rev-parse", "--verify", "HEAD^{commit}")
+    except GitError:
+        head = ""
     checks = [
         _run_check("base-merged", lambda: _base_merged(repo, cfg.base_branch, refs)),
-        _run_check("reviewed-commit", lambda: _reviewed_commit(repo, reviewed_commit, refs)),
-        _run_check("size-cap", lambda: _size_cap(repo, cfg, refs)),
+        _run_check("reviewed-commit", lambda: _reviewed_commit(repo, reviewed_commit, refs, item.id)),
+        _run_check("size-cap", lambda: _size_cap(repo, cfg, refs, item.id)),
         _run_check("id-unused-on-base", lambda: _id_unused(repo, cfg, item, refs)),
-        _run_check("verify-full", lambda: _verify_full(repo, cfg, run_verify, builds_approved)),
+        _run_check("verify-full", lambda: _verify_full(repo, cfg, run_verify, builds_approved, verified)),
         _run_check("spot-check", lambda: _spot_check(spot_check)),
     ]
-    return GateReport(checks, all(check.ok for check in checks))
+    return GateReport(checks, all(check.ok for check in checks), head)
 
 
 # --------------------------------------------------------------------------- the report file
@@ -364,6 +504,8 @@ def render_gate_report(report: GateReport) -> str:
     if the report is ok and every check in it held."""
     passed = report.ok and all(check.ok for check in report.checks)
     lines = ["GATE: PASS" if passed else "GATE: FAIL"]
+    if report.commit:
+        lines.append(f"Commit: {report.commit}")
     for check in report.checks:
         first, *more = check.detail.splitlines() or [""]
         head = f"- {check.name}: {'ok' if check.ok else 'FAIL'}"
