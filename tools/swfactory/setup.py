@@ -211,6 +211,26 @@ def _exclude_file_of(repo: Path) -> tuple[Path, str] | None:
     return repo / lines[0].strip(), lines[1].strip()
 
 
+def _refuse_records_in_the_products_repo(repo: Path, home: Path, located: tuple[Path, str] | None) -> None:
+    """Raise ``SetupError`` when the records folder ``home`` is the product folder ``repo`` or above it, or is outside
+    ``repo`` but inside the git work tree ``repo`` belongs to: the exclude line could not hide it there (or setup
+    would write into tracked files). A folder inside the product, or outside any git repo of it, is fine."""
+    advice = "put the records folder inside the product folder, or outside its git repo"
+    down = Path(os.path.relpath(repo, home))  # from the records folder to the product
+    if not down.is_absolute() and ".." not in down.parts:
+        raise SetupError(f"the records folder {home} is the product folder or above it; {advice}")
+    if located is None:
+        return
+    root = repo
+    for _ in Path(located[1]).parts:  # the prefix names the folders between the work tree's root and the product
+        root = root.parent
+    inside_tree = Path(os.path.relpath(home, root))
+    if not inside_tree.is_absolute() and ".." not in inside_tree.parts:
+        inside_product = Path(os.path.relpath(home, repo))
+        if inside_product.is_absolute() or ".." in inside_product.parts:
+            raise SetupError(f"the records folder {home} is in the product's git repo but outside the product folder; {advice}")
+
+
 def _missing_folders(folder: Path) -> list[Path]:
     """``folder`` and the folders above it that do not exist yet, outermost first."""
     missing: list[Path] = []
@@ -349,6 +369,10 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
             product_root = Path(os.path.relpath(repo, home)).as_posix()
         except ValueError:  # another drive: there is no relative way back
             raise SetupError(f"{home} is on another drive than {repo}, so sw-factory.yaml cannot name the way back") from None
+    located = None
+    if not in_repo:
+        located = _exclude_file_of(repo)
+        _refuse_records_in_the_products_repo(repo, home, located)
     sw_factory_yaml_text = _render_sw_factory_yaml(answers, product_root)
     new_files = [
         (review_md, _template("REVIEW.md")),
@@ -380,7 +404,6 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
             for name in _SECTION_FILES:
                 edits.append((repo / name, None, _with_section(name, b"", section)))
     else:
-        located = _exclude_file_of(repo)
         inside = Path(os.path.relpath(home, repo))
         if located is not None and not inside.is_absolute() and ".." not in inside.parts:
             exclude, prefix = located

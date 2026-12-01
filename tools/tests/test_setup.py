@@ -928,3 +928,32 @@ def test_cli_setup_prints_a_path_outside_the_product_as_absolute(git_repo, tmp_p
     assert run_cli(monkeypatch, git_repo, *BASE_ARGV, "--layout", "beside", "--records", str(records)) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["created"][0] == (records / "sw-factory.yaml").as_posix() and out["updated"] == []
+
+
+@pytest.mark.parametrize("records", [".", "", "./"])
+def test_beside_setup_refuses_records_in_the_product_folder(git_repo, records):
+    exclude = exclude_file(git_repo)
+    before, exclude_before = snapshot_all(git_repo), exclude.read_bytes()
+    with pytest.raises(SetupError, match="product folder"):
+        setup_project(git_repo, beside(records=records))
+    assert snapshot_all(git_repo) == before and exclude.read_bytes() == exclude_before
+
+
+def test_beside_setup_refuses_records_above_the_product(git_repo):
+    product = git_repo / "app"
+    product.mkdir()
+    exclude = exclude_file(git_repo)
+    before, exclude_before = snapshot_all(git_repo), exclude.read_bytes()
+    with pytest.raises(SetupError, match="product folder or above"):
+        setup_project(product, beside(records=".."))
+    assert snapshot_all(git_repo) == before and exclude.read_bytes() == exclude_before
+
+
+def test_beside_setup_refuses_records_elsewhere_in_the_products_repo(git_repo):
+    product = git_repo / "app"
+    product.mkdir()
+    exclude = exclude_file(git_repo)
+    before, exclude_before = snapshot_all(git_repo), exclude.read_bytes()
+    with pytest.raises(SetupError, match="outside the product folder"):
+        setup_project(product, beside(records="../records"))
+    assert snapshot_all(git_repo) == before and exclude.read_bytes() == exclude_before
