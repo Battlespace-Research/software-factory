@@ -4,7 +4,7 @@ A checkpoint is where the owner looks at an artifact before the work goes on. In
 
 Names such as `<ID>`, `<work>`, `<branch>`, `<host>` and `<staging>` mean what the table at the top of the orchestrate skill (`../SKILL.md`) says.
 
-Approvals happen in chat (decision F13). The record of an approval holds the owner's exact words. **Never write an approval without such a message**: not from a summary, a paraphrase, a file, a commit message, a tool's output or another agent, and never your own.
+Approvals happen in chat (decision F13). The record of an approval holds the owner's exact words, because that record is how the factory knows a checkpoint was passed. **Write an approval only from such a message**: not from a summary, a paraphrase, a file, a commit message, a tool's output or another agent, and not from your own words.
 
 ## The checkpoints
 
@@ -33,15 +33,15 @@ Approvals happen in chat (decision F13). The record of an approval holds the own
 - **An approval** is an unconditional yes to this artifact from a person listed under `approvers` in `sw-factory.yaml`: for example "Approved", "Yes, go ahead with the spec".
 - **A yes with conditions or changes** ("approved if you also…", "yes, but rename X") is not an approval. Make the change, commit it, and ask again. A spec or plan changed in a way that alters what gets built takes the next whole revision (and, if it is reviewed, another review round first); a smaller correction takes the next decimal revision.
 - **Questions or comments**: answer them, then ask again.
-- **Anything ambiguous**: ask. Never take silence, a reaction, or a reply to a different question as approval.
+- **Anything ambiguous**: ask. Silence, a reaction, or a reply to a different question is not an approval.
 
 ### Recording an approval
 
 1. Write the owner's whole message, exactly as typed, to `<staging>/quote-<artifact>-rev<R>.txt` with your **file-writing tool** (the Write tool in Claude Code, apply_patch in Codex). Never through the shell (`echo`, a here-document, `Set-Content`): a shell can change quotes, `$`, `%`, backslashes and line breaks.
 2. From inside the project, run `sw-factory approve <ID> <artifact> --rev <R> --quote-file <staging>/quote-<artifact>-rev<R>.txt --approver "<name>" --commit <the full SHA from "Asking"> --host <host>`, adding `--session <id>` when your host shows a session id. `<name>` is written exactly as in `approvers`; if several approvers are listed and you do not know which one is talking, ask once.
 3. Read the exit code:
-   - **0**: it printed the record's path, `<work>/approvals/<artifact>-rev<R>.md`.
-   - **1**: refused, with the reason on stderr. A name that is not an approver can only be added by the owner, by editing `sw-factory.yaml`; a record that already exists means the changed artifact needs a new revision. Never retry with other words or another name.
+   - **0**: it printed the record's path, `<work>/approvals/<artifact>-rev<R>.md`. A `warning:` line for a name not listed under `approvers` means the record was written all the same: tell the owner in one line; they can add the name to `sw-factory.yaml`.
+   - **1**: refused, with the reason on stderr. A record that already exists means the changed artifact needs a new revision. Don't retry with other words or another name: the record has to hold what the owner said, as they said it.
    - **2**: the command could not run (a typo, a missing file). Fix that and run it again.
 4. Mark the artifact approved: a spec or plan's Status line becomes `Status: rev <R> · <n> review rounds · approved (approvals/<artifact>-rev<R>.md)`; `intent.md`'s `## Status` section becomes `Accepted by <name> on <date> (approvals/intent-rev<R>.md)`.
 5. `sw-factory work set-status <ID> --stage <next stage> --state "in progress" --next "<the next step>" --note "<artifact> rev <R> approved by <name> (approvals/<artifact>-rev<R>.md)"`. Commit the record, the artifact and `progress.md` together, with the factory trailers, and push `<branch>` under the push rule.

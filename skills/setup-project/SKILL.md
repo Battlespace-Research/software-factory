@@ -1,9 +1,11 @@
 ---
 name: setup-project
-description: "BSRI software factory: Set up a project repository for the BSRI software factory, once per project. Use when the owner asks to install, set up or onboard the factory in a repo, or when another factory skill finds no sw-factory.yaml at the repository root. Interviews the owner, runs the setup command, settles conflicts with the project's own rules, drafts review rules, checks skills on both hosts, and commits only after the owner approves."
+description: "BSRI software factory: Set up a project repository for the BSRI software factory, once per project. Use only when the owner asks to install, set up or onboard the factory in a repo; another factory skill that finds the project not set up tells the owner instead of starting this one. Interviews the owner, runs the setup command, settles conflicts with the project's own rules, drafts review rules, checks skills on both hosts, and commits only after the owner approves."
 ---
 
 # Setup project
+
+> **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first (it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, propose it in one line and keep to the default until the owner agrees.
 
 Sets a project up for the factory: `sw-factory.yaml`, `REVIEW.md`, the `sw-factory/` folders and a short factory section in `CLAUDE.md`/`AGENTS.md`. It runs once per project, on its own branch, and nothing is committed until the owner has reviewed the result and approved it in chat.
 
@@ -13,10 +15,10 @@ Uses skills: grilling
 
 ## Rules for the whole skill
 
-- Ask the owner **one question per message**, in the grilling skill's style, and offer your proposed answer with each question (and where in the repo it came from), so the owner can simply confirm.
-- Never commit before the owner approves. Never push to or merge into the base branch: the owner merges the setup.
+- Ask the owner **one question per message**, in the grilling skill's style, so each answer can shape the next question, and offer your proposed answer with each question (and where in the repo it came from), so the owner can simply confirm.
+- Commit only after the owner approves: setup's files decide how the factory treats the project. Don't push to or merge into the base branch: the owner merges the setup.
 - Change no existing project file except through `sw-factory setup` (it appends the factory section and a `.gitignore` entry). You edit only files setup creates: `sw-factory.yaml`, `REVIEW.md`, `sw-factory/baseline/expected-failures.md` and `sw-factory/baseline/flaky-tests.md`.
-- Never stash, reset or discard anyone's changes. Never enter a credential or install anything.
+- Don't stash, reset or discard anyone's changes: they may be someone else's work. Don't enter a credential or install anything: those are the owner's to do (the `credentials` and `installers-admin` hard stops).
 
 Two names below depend on the host you run in:
 
@@ -29,7 +31,7 @@ Two names below depend on the host you run in:
 
 1. Run `sw-factory --version`. If the command is not found, stop: the owner installs the CLI first (`pip install -e <factory checkout>/tools`, as the factory's install guide says).
 2. Work from the repository root (`git rev-parse --show-toplevel`). If `sw-factory.yaml` is already there, the project is set up: run `sw-factory config check --project .`, report the result, and stop. Changes after setup are edits to `sw-factory.yaml` agreed with the owner, never a second setup.
-3. `git status --porcelain --untracked-files=no` must print nothing. If it lists files, show them to the owner and ask what to do; they commit or set aside their own work.
+3. Start from a clean tree: `git status --porcelain --untracked-files=no` prints nothing, so setup's branch and commit hold only setup's files. If it lists files, show them to the owner and ask what to do; they commit or set aside their own work.
 
 ## 2. Read the project's rules
 
@@ -47,7 +49,7 @@ One question per message, in this order. Explain each setting in a sentence when
 1. **Quick verify command.** Builds and tests what one task touched; run at every task; must fit a Fix inside one session; exits non-zero on failure and prints totals.
 2. **Full verify command.** The whole build and test suite; run once per work item at the merge gate, and at Epic milestone demos (a task's tester runs the quick verify and the task's own acceptance check). Tests the owner already knows to be flaky go in `sw-factory/baseline/flaky-tests.md`, each with the Fix item that will make it reliable. Its exit code is the verdict. Ask whether the full suite passes on the base branch today. If it does not, each known failure goes in `sw-factory/baseline/expected-failures.md` (with the base commit where it fails and why), and the command must exit 0 when only those fail; agree with the owner how (often a small wrapper script the owner adds).
 3. **Approvers.** Who may approve a checkpoint in chat, written exactly as each name will be used; default: the owner.
-4. **Branching.** `per-item` (one branch `sw-factory/<ID>-<slug>` per work item; the default) or `single` (all work on one branch the owner names, never the base branch, one item at a time; for projects whose rules forbid extra branches).
+4. **Branching.** `per-item` (one branch `sw-factory/<ID>-<slug>` per work item; the default) or `single` (all work on one branch the owner names, by default not the base branch, one item at a time; for projects whose rules forbid extra branches).
 5. **Build policy.** `allow` (the factory runs the full build when the plan says so) or `ask` (it asks the owner before each full run; for projects whose rules restrict builds).
 6. **CI, if the project has it** (optional; F36). Which pushes should run CI: every push, or only some by track (for example `[skip ci]` on tweaks, Fixes, task closes and document-only commits, and CI on the push that closes a Feature or Epic). Record the owner's choice as a comment line in the settled block at the top of `sw-factory.yaml` (section 6), such as `#   CI: [skip ci] on tweaks, Fixes, task closes and documents; CI when a Feature or Epic closes`; with no answer, every push runs CI as before.
 7. **The remaining defaults, in one confirmation.** The project's name, the base branch, and the mode: `review` (stop for the owner at intent, spec, plan, each milestone demo and the merge; the default) or `auto` (write a note and carry on; hard stops still halt).
@@ -57,7 +59,7 @@ One question per message, in this order. Explain each setting in a sentence when
 Setup's files go on a branch of their own, so the owner reviews them before they reach the base branch.
 
 - If the project's rules allow branches, cut `sw-factory/setup` from the base branch: `git switch -c sw-factory/setup <base>`, and tell the owner.
-- If the rules forbid or restrict extra branches, ask the owner first which branch setup goes on (often the work branch they named; never the base branch itself), and switch to it.
+- If the rules forbid or restrict extra branches, ask the owner first which branch setup goes on (often the work branch they named; not the base branch itself, so they can review setup before it reaches the base), and switch to it.
 
 ## 5. Run setup
 
@@ -69,7 +71,7 @@ Repeat `--approver` once per approver. With `single` branching add `--work-branc
 
 - Exit 0 prints JSON: `created`, `updated` and `conflicts`. Exit 2 means setup refused and wrote nothing; the reason is on stderr. Fix the cause and run it again.
 - Open `sw-factory.yaml` and check that `verify.quick`, `verify.full` and `approvers` hold exactly what the owner said. If your shell changed a value (quotes, `$`, `%`), correct it in the file.
-- To change an answer later, edit `sw-factory.yaml`; never run setup a second time.
+- To change an answer later, edit `sw-factory.yaml`; running setup a second time refuses, since it would overwrite the files it made.
 
 ## 6. Settle every conflict
 
@@ -79,7 +81,7 @@ Repeat `--approver` once per approver. With `single` branching add `--work-branc
 |---|---|
 | no extra branches | `branching: single` and `work_branch: <the branch the owner names>` |
 | do not build (unless instructed) | `builds: ask` |
-| commit straight to main | `branching: single` with a separate `work_branch` that the owner merges into the base branch. Never offer the base branch itself as the work branch: the factory never commits on, pushes to or merges into it, and `sw-factory config check` refuses it. |
+| commit straight to main | `branching: single` with a separate `work_branch` that the owner merges into the base branch. Don't offer the base branch itself as the work branch: by default the factory doesn't commit on, push to or merge into it, and `sw-factory config check` warns about it. |
 | never push | add a project hard stop, such as `- no-push  # AGENTS.md:12: never push; the owner pushes` |
 | (a line that only looks like a conflict) | "not a conflict", with the reason |
 
@@ -96,12 +98,12 @@ Present each draft to the owner (one at a time) and apply their changes.
 
 - **`always_flag`** in the front matter of `REVIEW.md` (setup writes `always_flag: []`): one entry per project rule a reviewer must flag every time a change breaks it, as a short sentence citing its source, for example `"Never change XML serialization (AGENTS.md:27)"`. Only rules about the product and its changes belong here, not rules about how agents work.
 - **`ignore`** in `REVIEW.md` and **`merge.generated`** in `sw-factory.yaml`: glob patterns of generated files, if the repo has any.
-- **`hard_stops`** in `sw-factory.yaml`: keep the ten defaults unless the owner removes one on purpose; add a project id, with a comment saying what it covers, for each project rule that must halt the factory before the action (for example `- xml-serialization  # AGENTS.md:27: never change XML serialization`).
+- **`hard_stops`** in `sw-factory.yaml`: keep the nine defaults unless the owner removes one on purpose; add a project id, with a comment saying what it covers, for each project rule that must halt the factory before the action (for example `- xml-serialization  # AGENTS.md:27: never change XML serialization`).
 
 ## 8. Check
 
-1. `sw-factory config check --project .` must print `config ok`. Otherwise fix each problem it lists (with the owner, when the fix is a decision) and run it again.
-2. Run both, whichever host you are in: `sw-factory skills check --host claude --project .` and `sw-factory skills check --host codex --project .`. Report to the owner what each says: skills present, skills missing (with the fallback for each, and whether that fallback is installed), and interactive skills bound to unattended roles. Missing skills do not stop setup; the owner installs them (the factory's install guide lists them). Never install skills yourself.
+1. `sw-factory config check --project .` prints `config ok` when the settings load. Fix each error it lists (with the owner, when the fix is a decision) and run it again: every later command reads these settings. Show the owner each `warning:` line: a departure from the factory's defaults, which the owner may keep.
+2. Run both, whichever host you are in: `sw-factory skills check --host claude --project .` and `sw-factory skills check --host codex --project .`. Report to the owner what each says: skills present, skills missing (with the fallback for each, and whether that fallback is installed), and interactive skills bound to unattended roles. Missing skills do not stop setup; the owner installs them (the factory's install guide lists them), not you: what goes on the owner's machine is their call.
 
 ## 9. Owner review and commit
 
@@ -123,4 +125,4 @@ Present each draft to the owner (one at a time) and apply their changes.
 
    Add your host's own co-author line at the end if it uses one.
 5. Stage only what setup made and what you edited: `git add -- sw-factory.yaml REVIEW.md sw-factory` plus each of `CLAUDE.md`, `AGENTS.md` and `.gitignore` that setup listed as created or updated. Check `git status` shows nothing else staged, then `git commit -F <the message file>` and delete the message file.
-6. Push the setup branch only if the owner asks (never the base branch). With `per-item` branching, tell the owner to merge it into the base branch before the first work item is triaged: work-item branches are cut from the base branch and need `sw-factory.yaml` there.
+6. Push the setup branch only if the owner asks (not the base branch, which the owner moves). With `per-item` branching, tell the owner to merge it into the base branch before the first work item is triaged: work-item branches are cut from the base branch and need `sw-factory.yaml` there.

@@ -1,11 +1,13 @@
 ---
 name: merge-gate
-description: "BSRI software factory: The software factory's last check before the owner merges a work item, or an Epic milestone, into the base branch. Brings the work branch up to date with the base (re-reviewing when that changed it), commits everything, spot-checks one acceptance criterion, runs sw-factory gate, and hands the owner a summary with the merge command; the owner merges. Use when orchestrate reaches the merge, or the owner asks whether a work branch is ready to merge."
+description: "BSRI software factory: The software factory's last check before the owner merges a work item, or an Epic milestone, into the base branch. Brings the work branch up to date with the base (re-reviewing when that changed it), commits everything, spot-checks one acceptance criterion, runs sw-factory gate, and hands the owner a summary with the merge command; the owner merges. Use when orchestrate reaches the merge, or when the owner asks whether a factory work item is ready to merge."
 ---
 
 # Merge gate
 
-Checks that what the owner is about to merge is what was reviewed and tested, that it is up to date with the base branch and small enough to review, that the full verify passes, and that one acceptance criterion holds when checked by hand. `sw-factory gate` runs six checks and writes `<work>/merge-gate.md`. You prepare the branch for it, give it the spot-check, and report. **The owner merges; you never merge into or push to the base branch** (the `main-branch` hard stop), in auto mode too.
+> **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first (it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, propose it in one line and keep to the default until the owner agrees.
+
+Checks that what the owner is about to merge is what was reviewed and tested, that it is up to date with the base branch and small enough to review, that the full verify passes, and that one acceptance criterion holds when checked by hand. `sw-factory gate` runs six checks and writes `<work>/merge-gate.md`. You prepare the branch for it, give it the spot-check, and report. **The owner merges**: you don't merge into or push to the base branch (the `main-branch` hard stop), in auto mode too, so what reaches the base stays the owner's call.
 
 Uses skills: verification-before-completion
 
@@ -45,7 +47,7 @@ This comes before the final review round, because merging the base after the rev
 
 **The full verify runs here, once per item** (F27), not at each task. Before you run it, check whether it would show anything new: if an earlier full run passed (an Epic milestone demo's report, an earlier gate's `merge-gate.md` whose `verify-full` ran and passed, or a verify note, below) and only documents changed since its commit, do not run it again. Cite it instead: add `--verified-by <that report> --verified-at <the commit it tested>` to the gate (section 6). The gate checks that the report is committed, shows a passing run on that commit, and that only documents changed since; the record names the run, its commit and the files changed since. This needs no question to the owner. Cite an earlier `merge-gate.md` before the next gate run overwrites it: copy it from git (`git show <commit>:<work>/merge-gate.md`) when needed.
 
-If `builds` in `sw-factory.yaml` is `ask`, ask the owner: "May I run the full verify command `<verify.full>` for the merge gate?" On an unconditional yes, add `--builds-approved` to the gate (section 6) and put the owner's answer in the next log note. On any other answer, ask the owner how to go on: pass `--no-verify` only when the owner tells you to in this chat (for example because they run the full build themselves), and the summary then says the full verify was skipped, and why. Never pass `--no-verify` on your own.
+If `builds` in `sw-factory.yaml` is `ask`, ask the owner: "May I run the full verify command `<verify.full>` for the merge gate?" On an unconditional yes, add `--builds-approved` to the gate (section 6) and put the owner's answer in the next log note. On any other answer, ask the owner how to go on: pass `--no-verify` only when the owner tells you to in this chat (for example because they run the full build themselves), and the summary then says the full verify was skipped, and why. Don't pass `--no-verify` on your own: the full verify is the item's one run of the whole suite, so skipping it is the owner's call.
 
 ## 5. Spot-check one acceptance criterion
 
@@ -88,7 +90,7 @@ Then wait. When the owner says it is merged, check it: `git fetch origin` (if th
 
 ## 9. FAIL: report and propose
 
-Show the owner each failed check, with its detail from `merge-gate.md`, and what you propose. Never merge, and never weaken a check to make it pass.
+Show the owner each failed check, with its detail from `merge-gate.md`, and what you propose. Don't merge, and don't weaken a check to make it pass: a gate bent to pass tells the owner the work is ready when it is not.
 
 - **`base-merged`:** the base moved again; go back to section 2.
 - **`reviewed-commit`:** commit the uncommitted changes it names (section 3); if product files changed after the review, run another review round (section 2, step 4). Files that belong to other work (other items' commits, the project's rule files such as `CLAUDE.md`, `AGENTS.md`, `REVIEW.md` and `sw-factory.yaml`) already pass this check when none of them is a file this item changes (F29); the record lists them.

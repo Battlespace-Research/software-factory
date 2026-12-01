@@ -1,9 +1,11 @@
 ---
 name: intake
-description: "BSRI software factory: Size a new piece of work for the software factory and open its work item. Use when the owner asks to triage work for the factory, brings a bug, a change or an idea to a project set up for the factory (it has a sw-factory.yaml), asks to queue work, or when a Fix or Feature has to step up to a bigger track. Takes a small adjustment the owner calls a tweak straight through (change, check, owner review, commit) with no work item; otherwise picks the Fix, Feature or Epic track by the factory's thresholds, creates the branch and work folder, writes and confirms a Fix ticket, then hands over to orchestrate."
+description: "BSRI software factory: Size a new piece of work for the software factory and open its work item. Use only when the owner asks for the factory, such as 'run this through the factory' or 'triage this for the factory', asks to queue work for it, or when a Fix or Feature has to step up to a bigger track; a bug, change or idea that comes up in a project set up for the factory is not by itself a request. Takes a small adjustment the owner calls a tweak straight through (change, check, owner review, commit) with no work item; otherwise picks the Fix, Feature or Epic track by the factory's thresholds, creates the branch and work folder, writes and confirms a Fix ticket, then hands over to orchestrate."
 ---
 
 # Intake
+
+> **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first (it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, propose it in one line and keep to the default until the owner agrees.
 
 Puts incoming work in the smallest track that fits, records why, and opens its work item: an id (`FIX-<n>`, `FEA-<n>`, `EPIC-<n>`), a branch and a folder under `sw-factory/work/`. A Fix leaves triage with a confirmed ticket; every item then goes to the `orchestrate` skill.
 
@@ -11,8 +13,8 @@ Uses skills: grilling, research
 
 ## Before you start
 
-- The project must be set up: `sw-factory.yaml` at the repository root. If it is not, use the `setup-project` skill first.
-- Ask the owner **one question per message**, in the grilling skill's style.
+- The project is set up when `sw-factory.yaml` is at the repository root. If it is not, tell the owner and go no further: the commands below need it, and setting a project up (the `setup-project` skill) starts only when the owner asks for it.
+- Ask the owner **one question per message**, in the grilling skill's style, so each answer can shape the next question.
 - `<vendor>` below is `claude` in Claude Code and `openai` in Codex (CLI or the ChatGPT app).
 
 ## 1. Understand the work
@@ -54,7 +56,7 @@ A tweak that turns out bigger (it needs design, more than one sitting, or touche
 
 ## 4. Open the work item
 
-1. **Clean tree.** `git status --porcelain --untracked-files=no` must print nothing, because the next command switches the checkout. If it lists files: commit work you made in this session where it belongs; for anything else, show the owner and ask. Never stash, reset or discard silently.
+1. **Clean tree.** Start with `git status --porcelain --untracked-files=no` printing nothing, because the next command switches the checkout and uncommitted changes would go with it. If it lists files: commit work you made in this session where it belongs; for anything else, show the owner and ask rather than stashing, resetting or discarding it, since it may be someone else's work.
 2. **See every id in use.** If `git remote` lists a remote, run `git fetch --all`, so ids on teammates' branches are seen.
 3. **Branching** (`branching` in `sw-factory.yaml`):
    - `per-item`: the new branch is cut from the local base branch (`base_branch`). If that is behind its remote copy (`git rev-list --count <base>..origin/<base>` prints more than 0), tell the owner and ask whether they want it updated first; only the owner moves the base branch.
@@ -62,7 +64,7 @@ A tweak that turns out bigger (it needs design, more than one sitting, or touche
 4. **Open it:** `sw-factory work new --track <fix|feature|epic> --slug <slug> --title "<title>"`. It allocates the id, creates (with `per-item`, switches to) the branch, copies the track's template files and commits them; it prints JSON with `id`, `branch` and `folder`.
 5. **Record the reason:** `sw-factory work set-status <ID> --stage plan --state open --next "<next step>" --note "Triage: <track>, because <reason>"`. The next step is "write ticket.md" for a Fix, "short grill, then write intent.md" for a Feature, and "research and grill, then write intent.md and decisions.md" for an Epic.
 6. **Commit it:** `sw-factory role resolve interviewer --host <vendor> --project .` gives `resolved.model` and `resolved.effort`; then `git add -- <folder>/progress.md` and `git commit -m "<ID>: triage as <track>" --trailer "Factory-Work: <ID>" --trailer "Factory-Role: interviewer" --trailer "Factory-Model: <model> (<effort>)"`. Keep your host's own co-author line if it adds one.
-7. **Claim the id** by pushing the item's branch, under the factory's one push rule (section 8 of `../orchestrate/SKILL.md`): push only the work item's branch (or its lessons branch, after the merge), only when a remote exists, only if the project's rules and `hard_stops` allow it, and never the base branch. First read `hard_stops` in `sw-factory.yaml` and `../orchestrate/references/hard-stops.md`; if a stop covers pushing (such as a project `no-push` id), do not push, and tell the owner. Otherwise: `git push -u origin <branch>` (with `per-item` branching `sw-factory/<ID>-<slug>`; with `single`, the work branch).
+7. **Claim the id** by pushing the item's branch, under the factory's one push rule (section 8 of `../orchestrate/SKILL.md`): push only the work item's branch (or its lessons branch, after the merge), only when a remote exists, only if the project's rules and `hard_stops` allow it, and not the base branch, which the owner moves. First read `hard_stops` in `sw-factory.yaml` and `../orchestrate/references/hard-stops.md`; if a stop covers pushing (such as a project `no-push` id), do not push, and tell the owner. Otherwise: `git push -u origin <branch>` (with `per-item` branching `sw-factory/<ID>-<slug>`; with `single`, the work branch).
 
 ## 5. A Fix: write the ticket
 

@@ -3,7 +3,9 @@
 A factory skill is a SKILL.md that a Claude Code or Codex session loads and follows, calling the ``sw-factory`` CLI
 for every deterministic step. These checks keep the skills honest about what they call:
 
-- front matter with ``name`` (the folder's name) and a ``description`` that says when to use the skill;
+- front matter with ``name`` (the folder's name) and a ``description`` that says when to use the skill: only when
+  the owner asks for the factory, never because a bug or an idea came up in a set-up project (spec 5.10);
+- every skill opens with the same "Defaults, not rules" preamble (spec 5.1);
 - every ``sw-factory …`` call names a real command, subcommand and option of the CLI;
 - one ``Uses skills:`` line per skill, naming only third-party skills registered in ``config/skills.yaml``;
 - every ``references/…`` file a skill points to exists, and the hard-stop reference lists every default id.
@@ -40,6 +42,17 @@ _FENCE = re.compile(r"^(```|~~~)")
 # ``references/x.md`` in the skill's own folder, or ``../<other skill>/references/x.md``.
 _REFERENCE = re.compile(r"(?:\.\./[A-Za-z0-9_-]+/)?references/[A-Za-z0-9_.-]+\.md")
 _NAME_TOKEN = re.compile(r"[a-z][a-z-]*")
+
+# The first paragraph after every skill's title (spec 5.1): each rule in a skill is a default the owner can bend.
+DEFAULTS_PREAMBLE = (
+    "> **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first "
+    "(it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner "
+    "bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth "
+    "repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, "
+    "propose it in one line and keep to the default until the owner agrees."
+)
+# Triggers that would start a skill without the owner asking for the factory (spec 5.10).
+UNASKED_TRIGGERS = ("brings a bug", "finds no sw-factory.yaml")
 
 
 def skills_dir() -> Path:
@@ -78,6 +91,16 @@ def front_matter(path: Path) -> dict:
     data = yaml.safe_load("\n".join(lines[1:end]))
     assert isinstance(data, dict), f"{path}: the front matter is not a mapping"
     return data
+
+
+def after_title(path: Path) -> str:
+    """The skill's text after its ``# Title`` line (the first line after the front matter that is not blank)."""
+    lines = read(path).split("\n")
+    end = lines.index("---", 1)
+    rest = lines[end + 1:]
+    title = next(index for index, line in enumerate(rest) if line.strip())
+    assert rest[title].startswith("# "), f"{path}: the first line after the front matter is not a '# Title'"
+    return "\n".join(rest[title + 1:])
 
 
 def used_skills(text: str) -> set[str]:
@@ -153,6 +176,18 @@ def test_skill_front_matter(skill_md):
     fm = front_matter(skill_md)
     assert fm["name"] == skill_md.parent.name
     assert isinstance(fm["description"], str) and len(fm["description"]) > 40
+
+
+@pytest.mark.parametrize("skill_md", skill_files(), ids=lambda p: p.parent.name)
+def test_every_skill_opens_with_the_defaults_preamble(skill_md):
+    assert after_title(skill_md).startswith("\n" + DEFAULTS_PREAMBLE + "\n\n")
+
+
+@pytest.mark.parametrize("skill_md", skill_files(), ids=lambda p: p.parent.name)
+def test_skill_descriptions_start_only_on_request(skill_md):
+    description = front_matter(skill_md)["description"]
+    assert [trigger for trigger in UNASKED_TRIGGERS if trigger in description] == []
+    assert "when the owner asks" in description.lower()
 
 
 @pytest.mark.parametrize("md", skill_markdown(), ids=lambda p: p.relative_to(skills_dir()).as_posix())
