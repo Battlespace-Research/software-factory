@@ -15,7 +15,7 @@ Uses skills: grilling
 
 - Ask the owner **one question per message**, in the grilling skill's style, and offer your proposed answer with each question (and where in the repo it came from), so the owner can simply confirm.
 - Never commit before the owner approves. Never push to or merge into the base branch: the owner merges the setup.
-- Change no existing project file except through `sw-factory setup` (it appends the factory section and a `.gitignore` entry). You edit only files setup creates: `sw-factory.yaml`, `REVIEW.md` and `sw-factory/baseline/expected-failures.md`.
+- Change no existing project file except through `sw-factory setup` (it appends the factory section and a `.gitignore` entry). You edit only files setup creates: `sw-factory.yaml`, `REVIEW.md`, `sw-factory/baseline/expected-failures.md` and `sw-factory/baseline/flaky-tests.md`.
 - Never stash, reset or discard anyone's changes. Never enter a credential or install anything.
 
 Two names below depend on the host you run in:
@@ -45,11 +45,12 @@ Read `AGENTS.md` and `CLAUDE.md` at the root (and the files they point to), `CON
 One question per message, in this order. Explain each setting in a sentence when the owner may not know it.
 
 1. **Quick verify command.** Builds and tests what one task touched; run at every task; must fit a Fix inside one session; exits non-zero on failure and prints totals.
-2. **Full verify command.** The whole build and test suite; run by the tester, at milestone demos and at the merge gate. Its exit code is the verdict. Ask whether the full suite passes on the base branch today. If it does not, each known failure goes in `sw-factory/baseline/expected-failures.md` (with the base commit where it fails and why), and the command must exit 0 when only those fail; agree with the owner how (often a small wrapper script the owner adds).
+2. **Full verify command.** The whole build and test suite; run once per work item at the merge gate, and at Epic milestone demos (a task's tester runs the quick verify and the task's own acceptance check). Tests the owner already knows to be flaky go in `sw-factory/baseline/flaky-tests.md`, each with the Fix item that will make it reliable. Its exit code is the verdict. Ask whether the full suite passes on the base branch today. If it does not, each known failure goes in `sw-factory/baseline/expected-failures.md` (with the base commit where it fails and why), and the command must exit 0 when only those fail; agree with the owner how (often a small wrapper script the owner adds).
 3. **Approvers.** Who may approve a checkpoint in chat, written exactly as each name will be used; default: the owner.
 4. **Branching.** `per-item` (one branch `sw-factory/<ID>-<slug>` per work item; the default) or `single` (all work on one branch the owner names, never the base branch, one item at a time; for projects whose rules forbid extra branches).
 5. **Build policy.** `allow` (the factory runs the full build when the plan says so) or `ask` (it asks the owner before each full run; for projects whose rules restrict builds).
-6. **The remaining defaults, in one confirmation.** The project's name, the base branch, and the mode: `review` (stop for the owner at intent, spec, plan, each milestone demo and the merge; the default) or `auto` (write a note and carry on; hard stops still halt).
+6. **CI, if the project has it** (optional; F36). Which pushes should run CI: every push, or only some by track (for example `[skip ci]` on tweaks, Fixes, task closes and document-only commits, and CI on the push that closes a Feature or Epic). Record the owner's choice as a comment line in the settled block at the top of `sw-factory.yaml` (section 6), such as `#   CI: [skip ci] on tweaks, Fixes, task closes and documents; CI when a Feature or Epic closes`; with no answer, every push runs CI as before.
+7. **The remaining defaults, in one confirmation.** The project's name, the base branch, and the mode: `review` (stop for the owner at intent, spec, plan, each milestone demo and the merge; the default) or `auto` (write a note and carry on; hard stops still halt).
 
 ## 4. Choose the branch
 

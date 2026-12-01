@@ -13,7 +13,7 @@ Approvals happen in chat (decision F13). The record of an approval holds the own
 | ticket (Fix) | `ticket.md` is written (in triage) | `ticket` | 1 | problem, repro steps, acceptance criteria, out of scope |
 | intent | `intent.md` is written | `intent` | 1 | problem, outcome, constraints, open questions, decisions so far |
 | spec | its document review has passed | `spec` | from its Status line | requirements, review rounds and verdicts, declined findings with reasons, open questions (none may remain) |
-| plan | its review has passed (Epic), or it is written (Feature) | `plan` | from its Status line | tasks or milestones, which requirements each covers, review outcome |
+| plan | its document review has passed | `plan` | from its Status line | tasks or milestones, which requirements each covers, each task's acceptance check, review outcome |
 | demo (Epic) | the tester's demo report for milestone `<n>` says `RESULT: PASS` | `demo-m<n>` | 1 | the report's checks and evidence |
 | merge | the merge gate has passed | none | none | the `merge-gate` summary; the owner merges |
 
@@ -55,4 +55,5 @@ At every checkpoint except the merge: `sw-factory work set-status <ID> --stage <
 
 - **A correction** (a typo, a broken link, wording that changes nothing anyone would build): the next decimal revision (`2` becomes `2.1`), named in the Status line, with no new approval.
 - **An amendment** (it changes what gets built: a requirement, the scope, a task added, removed or split): the next decimal revision as well; in review mode, ask the owner to approve that revision before building from it; in auto mode, write the checkpoint note. A split task keeps its id with a letter suffix (`T2a`); ids are never renumbered.
+- **A choice that narrows or widens an approved requirement** (F31), settled by the decision ladder during a task, is an amendment too: record it in `decisions.md`, carry on where the task allows, and put it to the owner, as a question of its own, before the task closes, in auto mode as well. The amendment changes, with the same wording, every requirement, acceptance check, task's first test and demo step that says the same thing, so no line still promises the old behaviour.
 - Plan and code stay in step: a change to the plan goes in the same commit as the work that needs it.

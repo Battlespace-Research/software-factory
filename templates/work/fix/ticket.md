@@ -12,7 +12,11 @@ Track: {{track}} · opened {{date}}
 
 ## Acceptance criteria
 
-<!-- Checkable statements that are true when the fix is done. -->
+<!-- Checkable statements that are true when the fix is done. A criterion that needs another work item's delivery names that item (and the Status line says "waiting for <item>" while it waits). -->
+
+## Interfaces and clients
+
+<!-- Only when the fix changes how or where a service listens (its address, port, interfaces or protocol) or another interface others call: every client that reaches it, discovered or configured, and which of them are in scope. Otherwise "None." -->
 
 ## Out of scope
 

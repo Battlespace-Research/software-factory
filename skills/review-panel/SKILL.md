@@ -1,6 +1,6 @@
 ---
 name: review-panel
-description: "BSRI software factory: Runs the software factory's review panel on one round of one task. Renders each lens prompt from REVIEW.md, starts every lens of the track at once (as subagents or as headless vendor CLI runs), combines their reviews into PASS, CHANGES or INCOMPLETE, records maintainability follow-ups and commits the round. Use when task-loop or merge-gate asks for a review round."
+description: "BSRI software factory: Runs the software factory's review panel on one round of one task. Picks the track's lenses that review this task, renders each lens prompt from REVIEW.md with the round's type (full or confirmation), starts them all at once (as subagents or as headless vendor CLI runs), combines their reviews into PASS, CHANGES or INCOMPLETE, records maintainability follow-ups and commits the round. Use when task-loop or merge-gate asks for a review round."
 ---
 
 # Review panel
@@ -23,6 +23,7 @@ Names such as `<ID>`, `<work>`, `<vendor>`, `<factory>` and `<staging>` mean wha
 | `<start>` | the full SHA the change starts from: the task's start commit, or at the merge gate the base branch's commit |
 | `<head>` | the full SHA of the commit under review |
 | `<author>` | the vendor (`claude` or `openai`) that wrote the change; it decides which lenses count as "other vendor" |
+| `<item start>` | the `<start>` of the item's first task (in an Epic, of the milestone's first task), from the `<task> started at <sha>` entries in `progress.md`: where a lens that reviews the whole item's change starts |
 
 Run every command from the repository root.
 
@@ -31,7 +32,12 @@ Run every command from the repository root.
 1. `git status --porcelain --untracked-files=no` prints nothing and `git rev-parse HEAD` prints `<head>`. Otherwise go back to the caller: the panel reviews committed work only.
 2. **The lenses.** The track comes from the id's prefix (`FIX-` fix, `FEA-` feature, `EPIC-` epic); its lenses are the list under `tracks:` for that track in the front matter of `REVIEW.md`. If the list names any lens other than `correctness`, `security`, `maintainability` and `spec`, stop and tell the owner: this version of the factory has review prompts for those four only, and project lenses come in a later version. The owner removes the lens from the track or waits. Never run part of a panel.
 
-   **Which of them run this round** (F22): `sw-factory panel lenses <work> --task <task> --round <N>` prints one lens per line, then a `# carried` line for each lens that does not run. In round 1 every lens runs. From round 2 a lens whose latest earlier review passed (readable, `VERDICT: PASS`, no blocker or major; maintainability when readable) is carried: its pass stands and it does not run again; when that would leave no lens to run (a round after a passing panel, such as a fix after a failed tester try), every lens runs. A **merge-gate re-review** adds `--fresh` here and to `panel combine` (section 4), so every lens reviews the whole change on the updated base. Run exactly the lenses it prints; running fewer is running part of a panel.
+   **Which of them review this task** (F26): `REVIEW.md`'s `when:` may limit a lens of the track. Decide two things and pass them, with the task's start, to both `panel lenses` and `panel combine` (the same flags to both):
+   - `--surface` when the task's change touches a **security surface**: a network surface (something that listens, an endpoint, a client of a remote service), authentication or authorization, secrets, input from outside the program (files, requests, the command line, the environment), containers, or deployment charts and manifests. Read the diff to decide; when in doubt, pass it. Say in the round's note (section 6) whether you passed it and why.
+   - `--last-task` when `<task>` is the item's last task in plan order (a Fix's only task; in an Epic, the milestone's last task), and in every merge-gate re-review.
+   - `--start <start>`, from which a `code-lines>N` rule measures the change (tests and documents not counted).
+
+   **Which of them run this round** (F22): `sw-factory panel lenses <work> --task <task> --round <N> --start <start>` (with `--surface` and `--last-task` as decided) prints one lens per line, then comment lines: `# whole change` for a lens that reviews the whole item's change, `# carried` for each lens that does not run because its pass carries, and `# not run` for each lens its `when` rule keeps off this task. In round 1 every lens runs. From round 2 a lens whose latest earlier review passed (readable, `VERDICT: PASS`, no blocker or major; maintainability when readable) is carried: its pass stands and it does not run again; when that would leave no lens to run (a round after a passing panel, such as a fix after a failed tester try), every lens runs. A **merge-gate re-review** adds `--fresh` here and to `panel combine` (section 4), so every lens reviews the whole change on the updated base. Run exactly the lenses it prints; running fewer is running part of a panel.
 3. **The spec path** is `<work>/ticket.md` for a Fix and `<work>/spec.md` otherwise.
 4. **Resuming:** a lens whose review file for this round, `<work>/reviews/<task>-r<N>-<lens>.md`, already exists (a session stopped in the middle of the round) is not run again; the combine step says whether that file is valid.
 
@@ -60,7 +66,9 @@ Then for each lens:
    - After `wrote …`, it prints `reference: <name> sha256:<12 hex>` (the skill it inlined, which for correctness may be the fallback) or `reference: none`. A skill that is not installed does not stop the panel: the prompt then says no reference skill was available. When that happens for a required one (`tdd` with no fallback installed, or `codebase-design`), add to the round's note (section 6) that the lens ran without its reference skill. `sw-factory skills check` reports the skill as missing too.
    - Exit 2 names a problem and writes no prompt. For a skill that is installed but cannot be inlined (a file its registry entry lists is missing or not UTF-8, the text is too long or holds a reference tag), render that lens again with `--reference-skill none` and add the reason to the round's note. Fix any other problem and render again. Never patch a rendered prompt by hand.
    - `--lens` fills the prompt's lens name, that lens's checklist from `REVIEW.md` and the nit cap. Never pass `--set lens=…` as well.
-   - `<prior>` is `none` in round 1. In a later round it is that lens's review from the round before, `<work>/reviews/<task>-r<N-1>-<lens>.md`.
+   - `<prior>` is `none` in round 1. In a later round it is that lens's review from the round before, `<work>/reviews/<task>-r<N-1>-<lens>.md`, or its latest earlier review when it did not run the round before.
+   - `--set round=<N>` also fills the prompt's **round type** (F24): rounds 1 and 2 are full reviews, every later round a confirmation round, which checks only the earlier findings and their fix. In a merge-gate re-review add `--full-review`: that round reviews the whole change on the updated base whatever its number.
+   - A lens marked `# whole change` reviews the whole item's change: its diff starts at `<item start>` instead of `<start>` (`git diff <item start>..<head> -- . ':(exclude)sw-factory/work'`), and for the spec lens the change is checked against every requirement of the spec.
    - The diff is a read-only `git diff` between two full SHAs. It leaves out `sw-factory/work/` (the plan, earlier reviews, dispositions), so each reviewer reads the product change before anything the implementer wrote about it; the prompt gives the reviewer the spec and its earlier review by path.
 
 ## 3. Run every lens at once
@@ -75,7 +83,7 @@ Then for each lens:
 
 ## 4. Combine
 
-1. When every lens has finished, run `sw-factory panel combine <work> --task <task> --round <N> --commit <head>` (with `--fresh` in a merge-gate re-review). A carried lens is listed under `## Carried`, not `## Missing`. It prints the summary, writes `<work>/reviews/<task>-r<N>-panel.md`, and exits with the verdict: **0 PASS**, **1 CHANGES**, **2 INCOMPLETE**. An exit 2 that printed no summary, only a reason on stderr, means it could not run: fix that and run it again.
+1. When every lens has finished, run `sw-factory panel combine <work> --task <task> --round <N> --commit <head> --start <start>`, with the same `--surface` and `--last-task` you gave `panel lenses` (and `--fresh` in a merge-gate re-review). A carried lens is listed under `## Carried`, a lens its rule keeps off under `## Not run on this task`, neither under `## Missing`. It prints the summary, writes `<work>/reviews/<task>-r<N>-panel.md`, and exits with the verdict: **0 PASS**, **1 CHANGES**, **2 INCOMPLETE**. An exit 2 that printed no summary, only a reason on stderr, means it could not run: fix that and run it again.
 2. **INCOMPLETE:** the summary's `## Missing` and `## Invalid` sections name the lenses without a readable review. Run only those lenses again, once, the same way as their last attempt (a command lens that needed `--fallback` uses it again; for a subagent lens, replace the invalid file with the new reply), then combine again. Still INCOMPLETE: record the round (section 6) with the state `blocked` and the next step `owner decides: lens <lens> gave no readable review in round <N>`, then stop and show the owner the summary.
 3. **Warnings** (`## Warnings`: a CHANGES verdict with no blocking finding, more nits than the cap) do not change the verdict. Pass them on with it.
 4. Maintainability findings never block: the panel lists them under `## Follow-ups`. Blocker and major findings of every other lens are under `## Blocking`.
@@ -107,8 +115,8 @@ Create no work item now: `sw-factory work new` switches the checkout under the r
 
 ## 6. Record the round
 
-1. `sw-factory work set-status <ID> --stage <stage> --state "<state>" --next "<next>" --note "<task> round <N>: panel <verdict> (reviews/<task>-r<N>-panel.md)"`, with the stage that `sw-factory work status <ID>` shows. Add to the note each lens that ran on its fallback binding (`lens-security ran on its fallback`) and each lens that ran without its required reference skill (`lens-correctness ran without its reference skill tdd`). The state and next step:
-   - PASS: `<task> review passed`; next, the caller's step after a passing round (the task loop: the tester, or for a Fix the close; a merge-gate re-review: `the merge gate (merge-gate section 3)`).
+1. `sw-factory work set-status <ID> --stage <stage> --state "<state>" --next "<next>" --note "<task> round <N>: panel <verdict> (reviews/<task>-r<N>-panel.md)"`, with the stage that `sw-factory work status <ID>` shows. Add to the note whether you passed `--surface` and why, each lens its rule kept off, each lens that ran on its fallback binding (`lens-security ran on its fallback`) and each lens that ran without its required reference skill (`lens-correctness ran without its reference skill tdd`). The state and next step:
+   - PASS: `<task> review passed`; next, the caller's step after a passing round (the task loop: the tester, or for a Fix or a documents-only task the close; a merge-gate re-review: `the merge gate (merge-gate section 3)`).
    - CHANGES: `<task> changes requested`; next `<task>: write disposition-<task>-r<N>.md, then fix`, ending with `, then the merge gate (merge-gate section 3)` in a merge-gate re-review.
    - INCOMPLETE after the retry: `blocked`, as section 4 says.
 2. Commit `<work>/reviews/<task>-r<N>-*.md`, `<work>/follow-ups.md` (if changed) and `progress.md` with the task's trailers (`Factory-Work: <ID>/<task>`, `Factory-Role: implementer` and the implementer's model, as the task-loop skill says). This commit changes only `sw-factory/work/`, so `<head>` stays the commit the merge gate accepts as reviewed.

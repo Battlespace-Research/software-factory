@@ -1,6 +1,6 @@
 # Hard stops
 
-A hard stop halts the factory **before** the action, in review mode and in auto mode alike, until the owner answers. Every occurrence needs the owner's answer for that occurrence: an approved spec or plan that mentions the action, or an answer given for an earlier one, does not lift it. The stops in force for a project are the ids listed under `hard_stops` in its `sw-factory.yaml`: the ten defaults below, unless the owner removed one on purpose, plus any project ids added there (the comment beside each says what it covers).
+A hard stop halts the factory **before** the action, in review mode and in auto mode alike, until the owner answers. Every occurrence needs the owner's answer for that occurrence: an approved spec or plan that mentions the action, or an answer given for an earlier one, does not lift it. The stops in force for a project are the ids listed under `hard_stops` in its `sw-factory.yaml`: the nine defaults below, unless the owner removed one on purpose, plus the optional `third-failed-round` and any project ids added there (the comment beside each says what it covers).
 
 Whatever that list says, the factory never:
 
@@ -30,8 +30,15 @@ Names such as `<ID>` and `<branch>` mean what the table at the top of the orches
 | `auth-money-schema` | change authentication or authorization, money handling (payments, billing, prices), or a database schema or migration | Go ahead only on the owner's answer for this change. |
 | `new-dependency` | add a third-party dependency (a package, library, tool, CI action, container image or vendored code), or move one to a new major version | Go ahead only on the owner's answer for this dependency and version. |
 | `production-data` | read, copy, change or delete production data, or connect to a production system | Go ahead only on the owner's answer for this access; the owner runs anything that needs production credentials. |
-| `third-failed-round` | start another round after the last allowed review round (`review.max_rounds`, 3 by default) of a task or a document ended in `VERDICT: CHANGES` | Show the findings and dispositions of every round; the owner decides: split the task, change the approach, or accept the work as it is. |
 | `business-assumption` | settle something that is really the owner's business decision: scope, priorities, user-visible behaviour that nothing settles, cost, licensing, legal matters, a trade-off between users | Ask; the answer becomes a decision row. |
+
+## The optional stop
+
+| Id | Stop before you | Then |
+|---|---|---|
+| `third-failed-round` | go on after the last allowed review round (`review.max_rounds`, 5 by default) of a task or a document ended in `VERDICT: CHANGES` | Show the findings and dispositions of every round; the owner decides: split the task, change the approach, or accept the work as it is. |
+
+It is not a default since F24: without it, a task's last round in CHANGES turns each unresolved blocker or major into a Fix follow-up and the task carries on to its tester (task-loop section 4), and a document's goes to its checkpoint with the unresolved findings. A project that wants the stop lists the id under `hard_stops`.
 
 ## Project stops
 

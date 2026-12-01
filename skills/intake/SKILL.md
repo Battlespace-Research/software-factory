@@ -69,7 +69,8 @@ A tweak that turns out bigger (it needs design, more than one sitting, or touche
 1. Fill in `<folder>/ticket.md`:
    - **Problem:** what goes wrong, where, for whom; one short paragraph.
    - **Repro steps:** numbered steps that make it fail, and what you see against what you expect. Reproduce it yourself when you can, and say whether you did. The failing test is written from these steps.
-   - **Acceptance criteria:** checkable statements that are true when the fix is done, including that a test which failed before the fix now passes.
+   - **Acceptance criteria:** checkable statements that are true when the fix is done, including that a test which failed before the fix now passes. A criterion that needs another work item's delivery (a service, a data set, an image another item builds) names that item; while the Fix waits for it, its Status line says so (`sw-factory work set-status ... --state "waiting for <item>"`), so anyone can see why it has not closed (F32).
+   - **Interfaces and clients:** when the fix changes how or where a service listens (its address, port, interfaces or protocol), or another interface others call, list every client that reaches it, discovered or configured, and say which are in scope (F32). Look in the repository for them rather than asking the owner. Otherwise write "None."
    - **Out of scope:** what the fix will not touch.
 2. Commit it the same way as step 4.6, with the subject `<ID>: ticket`.
 3. Ask the owner to confirm the repro steps and the acceptance criteria, following "Asking" in `../orchestrate/references/checkpoints.md` (artifact `ticket`, revision 1, stage `plan`; names such as `<staging>` are defined at the top of the orchestrate skill). Ask in auto mode as well: triage is a conversation with the owner, and wrong criteria give a wrong fix. If they change anything, revise, commit, and ask again; a ticket changed after its approval is approved again as revision 2, then 3.
