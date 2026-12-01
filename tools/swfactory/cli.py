@@ -24,6 +24,7 @@ from swfactory.approvals import ApprovalError, record_approval
 from swfactory.config import (
     BRANCHING,
     BUILDS,
+    LAYOUTS,
     MODES,
     PROJECT_CONFIG,
     ConfigError,
@@ -511,14 +512,23 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         work_branch=args.work_branch,
         builds=args.builds,
         mode=args.mode,
+        layout=args.layout,
+        records=args.records,
     )
     try:
         result = setup_project(repo, answers)
     except (SetupError, OSError) as err:
         return _print_problems([str(err)])
+
+    def shown(path: Path) -> str:  # relative to the product when it sits inside it, else absolute
+        try:
+            return path.relative_to(repo).as_posix()
+        except ValueError:
+            return path.as_posix()
+
     print(json.dumps({
-        "created": [path.relative_to(repo).as_posix() for path in result.created],
-        "updated": [path.relative_to(repo).as_posix() for path in result.updated],
+        "created": [shown(path) for path in result.created],
+        "updated": [shown(path) for path in result.updated],
         "conflicts": result.conflicts,
     }, indent=2))
     return 0
@@ -973,9 +983,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = commands.add_parser(
         "setup",
-        help="set up the project in the current folder for the factory: sw-factory.yaml, REVIEW.md, the sw-factory/ "
-        "folders and a factory section in CLAUDE.md/AGENTS.md; prints what it created and updated, and the project "
-        "rules that conflict with factory defaults, as JSON (does not commit; exit 2 if it refuses)",
+        help="set up the project in the current folder for the factory: sw-factory.yaml, REVIEW.md, TAILORING.md, the "
+        "sw-factory/ folders and a factory section in CLAUDE.md/AGENTS.md (or, with --layout beside, all of them in "
+        "a git repo of their own and one line in the product's local exclude file); prints what it created and "
+        "updated, and the project rules that conflict with factory defaults, as JSON (does not commit in the product; "
+        "exit 2 if it refuses)",
     )
     setup.add_argument("--project", required=True, metavar="NAME", help="the project's name, as shown in reports")
     setup.add_argument(
@@ -1025,6 +1037,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=MODES,
         default=SetupAnswers.mode,
         help="stop at each checkpoint for approval, or carry on (default: %(default)s)",
+    )
+    setup.add_argument(
+        "--layout",
+        choices=LAYOUTS,
+        default=SetupAnswers.layout,
+        help="keep the factory's files in the project (in-repo), or in a git repo of their own that the product never "
+        "tracks (beside) (default: %(default)s)",
+    )
+    setup.add_argument(
+        "--records",
+        default=SetupAnswers.records,
+        metavar="PATH",
+        help="with --layout beside: the records folder, relative to the current folder (default: %(default)s)",
     )
     setup.set_defaults(handler=_cmd_setup)
 

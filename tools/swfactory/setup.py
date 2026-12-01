@@ -1,10 +1,12 @@
 """Project setup: scaffold a project for the factory, and find the project's own rules that conflict with factory defaults.
 
-``setup_project`` writes ``sw-factory.yaml`` and ``REVIEW.md`` from ``templates/project/``, creates the ``sw-factory/``
-folders, ignores the generated dashboard, and adds the factory's marked section to ``CLAUDE.md`` and ``AGENTS.md``.
-It never runs git and never commits: the owner reviews the result first. Everything that can refuse is checked
-before the first file is written, and a write that fails is undone, so setup either finishes or leaves the project
-as it was (``sw-factory.yaml``, whose presence means "already set up", is written last).
+``setup_project`` writes ``sw-factory.yaml``, ``REVIEW.md`` and ``TAILORING.md`` from ``templates/project/``, creates
+the ``sw-factory/`` folders, and in the ``in-repo`` layout ignores the generated dashboard and adds the factory's marked
+section to ``CLAUDE.md`` and ``AGENTS.md``. In the ``beside`` layout all of that goes into a records folder of its own
+(its own git repo) and the product gets one line in its local exclude file. It never commits: the owner reviews the
+result first. Everything that can refuse is checked before the first file is written, and a write that fails is
+undone, so setup either finishes or leaves the project as it was (``sw-factory.yaml``, whose presence means "already
+set up", is written last).
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -19,7 +22,15 @@ from pathlib import Path
 
 import yaml
 
-from swfactory.config import PROJECT_CONFIG, PROJECT_FOLDER, ConfigError, factory_home, load_project_config
+from swfactory.config import (
+    LAYOUTS,
+    PROJECT_CONFIG,
+    PROJECT_FOLDER,
+    RECORDS_FOLDER,
+    ConfigError,
+    factory_home,
+    load_project_config,
+)
 
 BEGIN_MARKER = "<!-- sw-factory:begin -->"
 END_MARKER = "<!-- sw-factory:end -->"
@@ -44,7 +55,8 @@ class SetupError(RuntimeError):
 
 @dataclass
 class SetupAnswers:
-    """What the owner decides at setup. ``work_branch`` is used only when ``branching`` is ``single``."""
+    """What the owner decides at setup. ``work_branch`` is used only when ``branching`` is ``single``; ``records``
+    (the records folder, relative to the product root unless absolute) only with the ``beside`` layout."""
 
     project: str
     verify_quick: str
@@ -55,12 +67,14 @@ class SetupAnswers:
     work_branch: str | None = None
     builds: str = "allow"
     mode: str = "review"
+    layout: str = "in-repo"
+    records: str = RECORDS_FOLDER
 
 
 @dataclass
 class SetupResult:
-    """The files setup made (``created``) and changed (``updated``), and the project's own rules that conflict with
-    factory defaults (``conflicts``, each as ``<file>:<line>: <text>``)."""
+    """The files setup made (``created``) and changed (``updated``), as absolute paths, and the project's own rules
+    that conflict with factory defaults (``conflicts``, each as ``<file>:<line>: <text>``)."""
 
     created: list[Path]
     updated: list[Path]
@@ -98,12 +112,14 @@ def _code_span(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def _render_sw_factory_yaml(answers: SetupAnswers) -> str:
-    """The project's ``sw-factory.yaml``; raises ``SetupError`` listing every problem when the answers are not valid."""
+def _render_sw_factory_yaml(answers: SetupAnswers, product_root: str | None = None) -> str:
+    """The project's ``sw-factory.yaml``; raises ``SetupError`` listing every problem when the answers are not valid.
+    ``product_root`` (the way from the records folder to the product, in the ``beside`` layout) replaces the template's
+    default line."""
     work_branch = answers.work_branch if answers.branching == "single" else None
     text = _fill(_template(PROJECT_CONFIG), {
         "project": _quote(answers.project),
-        "layout": _quote("in-repo"),
+        "layout": _quote(answers.layout),
         "base_branch": _quote(answers.base_branch),
         "branching": _quote(answers.branching),
         "work_branch": "null" if work_branch is None else _quote(work_branch),
@@ -113,6 +129,12 @@ def _render_sw_factory_yaml(answers: SetupAnswers) -> str:
         "verify_full": _quote(answers.verify_full),
         "builds": _quote(answers.builds),
     })
+    if product_root is not None:
+        text, replaced = re.subn(
+            r"^product_root:.*$", lambda _: f"product_root: {_quote(product_root)}", text, flags=re.MULTILINE
+        )
+        if replaced != 1:
+            raise SetupError(f"the template {PROJECT_CONFIG} has no single product_root line to fill")
     with tempfile.TemporaryDirectory() as scratch:
         probe = Path(scratch) / PROJECT_CONFIG
         probe.write_text(text, encoding="utf-8", newline="\n")
@@ -161,6 +183,59 @@ def _with_ignore_entry(data: bytes) -> bytes | None:
     return text + GITIGNORE_ENTRY.encode("utf-8") + eol
 
 
+def _with_exclude_entry(data: bytes, entry: str) -> bytes | None:
+    """``data`` (the bytes of an exclude file) with ``entry`` added as a line, or ``None`` when it is already there."""
+    if any(line.strip() == entry for line in data.decode("utf-8", errors="replace").splitlines()):
+        return None
+    eol = _newline_of(data)
+    text = data if data.endswith(b"\n") or not data else data + eol
+    return text + entry.encode("utf-8") + eol
+
+
+def _exclude_file_of(repo: Path) -> tuple[Path, str] | None:
+    """The local exclude file of the git repo ``repo`` sits in, and the path of ``repo`` below the repo's root (``""``
+    at the root, else ending in ``/``); ``None`` when ``repo`` is not in a git repo. Asks git, so a linked worktree
+    gets the file git really reads."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "--git-path", "info/exclude", "--show-prefix"],
+            cwd=repo, capture_output=True, text=True, encoding="utf-8",
+        )
+    except OSError:
+        return None  # no git here, so no repo to exclude from
+    if done.returncode != 0:
+        return None
+    lines = done.stdout.split("\n")
+    if len(lines) < 2 or not lines[0].strip():
+        raise SetupError(f"git gave no exclude file for {repo}: {done.stdout!r}")
+    return repo / lines[0].strip(), lines[1].strip()
+
+
+def _missing_folders(folder: Path) -> list[Path]:
+    """``folder`` and the folders above it that do not exist yet, outermost first."""
+    missing: list[Path] = []
+    while not folder.exists() and folder != folder.parent:
+        missing.append(folder)
+        folder = folder.parent
+    return missing[::-1]
+
+
+def _remove_tree(folder: Path) -> None:
+    """Delete ``folder`` and all in it; git's object files are read-only, which Windows will not delete as they are."""
+
+    def retry(function, path, *_):
+        try:
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+            function(path)
+        except OSError:
+            pass  # the caller checks whether the folder is gone
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=retry)
+    else:
+        shutil.rmtree(folder, onerror=retry)
+
+
 def _write_atomically(path: Path, data: bytes) -> None:
     """Replace the existing file ``path`` with ``data`` all at once: the bytes go to a temporary file beside it and
     that file takes its place, so a failure part way cannot truncate the original. The file keeps its permissions,
@@ -187,10 +262,15 @@ class _Undo:
     def __init__(self) -> None:
         self.made: list[Path] = []  # files and folders created, oldest first (a file is listed before it is written)
         self.changed: list[tuple[Path, bytes]] = []  # existing files rewritten, with their original bytes
+        self.trees: list[Path] = []  # folders git filled (a records folder's .git), removed with what is in them
 
     def roll_back(self) -> list[Path]:
         """Restore the changed files and delete what was created, newest first. Returns the paths it could not put back."""
         stuck: list[Path] = []
+        for tree in self.trees:
+            _remove_tree(tree)
+            if tree.exists():
+                stuck.append(tree)
         for path, original in reversed(self.changed):
             try:
                 _write_atomically(path, original)
@@ -210,13 +290,19 @@ class _Undo:
 # --------------------------------------------------------------------------- setup
 
 def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
-    """Scaffold the project at ``repo`` for the factory. Does not run git and does not commit.
+    """Scaffold the project at ``repo`` for the factory. Never commits.
 
-    Creates ``sw-factory.yaml``, ``REVIEW.md``, ``sw-factory/work/``, ``sw-factory/baseline/expected-failures.md``,
-    ``sw-factory/baseline/flaky-tests.md`` and ``sw-factory/lessons.md``; adds ``sw-factory/dashboard/`` to ``.gitignore`` unless it is already ignored; and puts the
-    factory section between ``<!-- sw-factory:begin -->`` and ``<!-- sw-factory:end -->`` in ``CLAUDE.md`` and ``AGENTS.md``
+    ``in-repo`` layout: creates ``sw-factory.yaml``, ``REVIEW.md``, ``TAILORING.md``, ``sw-factory/work/``,
+    ``sw-factory/baseline/expected-failures.md``, ``sw-factory/baseline/flaky-tests.md`` and ``sw-factory/lessons.md``
+    in ``repo``; adds ``sw-factory/dashboard/`` to ``.gitignore`` unless it is already ignored; and puts the factory
+    section between ``<!-- sw-factory:begin -->`` and ``<!-- sw-factory:end -->`` in ``CLAUDE.md`` and ``AGENTS.md``
     wherever they exist (both, new, when neither does: Claude Code reads ``CLAUDE.md`` and Codex reads
-    ``AGENTS.md``), replacing a section already there.
+    ``AGENTS.md``), replacing a section already there. It does not run git.
+
+    ``beside`` layout: creates the same files in the records folder ``answers.records`` (below ``repo`` unless
+    absolute), runs ``git init`` there, and adds that folder to the local exclude file of the git repo ``repo`` sits in
+    (``git rev-parse --git-path info/exclude``). That is the only ``updated`` path, and nothing else in the product
+    changes. Beyond ``git init`` and that lookup, setup runs no git.
 
     Raises ``SetupError``, having written nothing, when ``sw-factory.yaml`` already exists ("already set up"), when
     another file setup would create exists, when ``sw-factory`` (or a folder in it) exists as a file, when a file setup
@@ -224,20 +310,29 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
     existing ``CLAUDE.md`` or ``AGENTS.md`` are not one begin line followed by one end line. If a write fails
     anyway, everything written so far is removed or restored (existing files are replaced atomically, never
     truncated) and ``SetupError`` names the path that failed; ``sw-factory.yaml`` is written last, so a failed run
-    never leaves the project looking set up.
+    never leaves the project looking set up. Result paths are absolute.
     """
-    repo = Path(repo)
+    repo = Path(os.path.abspath(repo))
     if not repo.is_dir():
         raise SetupError(f"{repo} is not a folder")
-    sw_factory_yaml = repo / PROJECT_CONFIG
+    if answers.layout not in LAYOUTS:
+        raise SetupError(f"layout must be one of {', '.join(LAYOUTS)}, not {answers.layout!r}")
+    in_repo = answers.layout == "in-repo"
+    if in_repo and answers.records != RECORDS_FOLDER:
+        raise SetupError("a records folder (--records) goes with the beside layout; the in-repo layout keeps its files in the project folder")
+    home = repo if in_repo else Path(os.path.abspath(repo / answers.records))  # where the factory's files go
+    if home.exists() and not home.is_dir():
+        raise SetupError(f"{home} exists and is not a folder; setup needs a folder there (move it aside, then run setup again)")
+    sw_factory_yaml = home / PROJECT_CONFIG
     if sw_factory_yaml.exists():
         raise SetupError(f"already set up: {sw_factory_yaml} exists (setup runs once for a project)")
-    review_md = repo / "REVIEW.md"
-    project_folder = repo / PROJECT_FOLDER
+    review_md = home / "REVIEW.md"
+    tailoring_md = home / "TAILORING.md"
+    project_folder = home / PROJECT_FOLDER
     expected_failures = project_folder / "baseline" / "expected-failures.md"
     flaky_tests = project_folder / "baseline" / "flaky-tests.md"
     lessons = project_folder / "lessons.md"
-    for path in (review_md, expected_failures, flaky_tests, lessons):
+    for path in (review_md, tailoring_md, expected_failures, flaky_tests, lessons):
         if path.exists():
             raise SetupError(f"{path} already exists; setup will not overwrite it (move it aside, then run setup again)")
     work_folder = project_folder / "work"
@@ -247,10 +342,17 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
             raise SetupError(
                 f"{folder} exists and is not a folder; setup needs a folder there (move it aside, then run setup again)"
             )
-    new_folders = [folder for folder in folders if not folder.exists()]
-    sw_factory_yaml_text = _render_sw_factory_yaml(answers)
+    new_folders = _missing_folders(home) + [folder for folder in folders if not folder.exists()]
+    product_root = None
+    if not in_repo:
+        try:
+            product_root = Path(os.path.relpath(repo, home)).as_posix()
+        except ValueError:  # another drive: there is no relative way back
+            raise SetupError(f"{home} is on another drive than {repo}, so sw-factory.yaml cannot name the way back") from None
+    sw_factory_yaml_text = _render_sw_factory_yaml(answers, product_root)
     new_files = [
         (review_md, _template("REVIEW.md")),
+        (tailoring_md, _template("TAILORING.md")),
         (expected_failures, _template("expected-failures.md")),
         (flaky_tests, _template("flaky-tests.md")),
         (lessons, _template("lessons.md")),
@@ -258,24 +360,36 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
 
     # Edits to files that may exist: (file, its bytes now or None when it is new, its bytes afterwards).
     edits: list[tuple[Path, bytes | None, bytes]] = []
-    gitignore = repo / ".gitignore"
-    ignore_before = gitignore.read_bytes() if gitignore.is_file() else None
-    ignore_after = _with_ignore_entry(ignore_before or b"")
-    if ignore_after is not None:
-        edits.append((gitignore, ignore_before, ignore_after))
-    section = _fill(_template("claude-section.md"), {
-        "verify_quick": _code_span(answers.verify_quick),
-        "verify_full": _code_span(answers.verify_full),
-    }).strip("\n")
-    holders = [repo / name for name in _SECTION_FILES if (repo / name).is_file()]
-    for path in holders:
-        before = path.read_bytes()
-        after = _with_section(path.name, before, section)
-        if after != before:
-            edits.append((path, before, after))
-    if not holders:  # a new file for each host: Claude Code reads CLAUDE.md, Codex reads AGENTS.md
-        for name in _SECTION_FILES:
-            edits.append((repo / name, None, _with_section(name, b"", section)))
+    if in_repo:
+        gitignore = repo / ".gitignore"
+        ignore_before = gitignore.read_bytes() if gitignore.is_file() else None
+        ignore_after = _with_ignore_entry(ignore_before or b"")
+        if ignore_after is not None:
+            edits.append((gitignore, ignore_before, ignore_after))
+        section = _fill(_template("claude-section.md"), {
+            "verify_quick": _code_span(answers.verify_quick),
+            "verify_full": _code_span(answers.verify_full),
+        }).strip("\n")
+        holders = [repo / name for name in _SECTION_FILES if (repo / name).is_file()]
+        for path in holders:
+            before = path.read_bytes()
+            after = _with_section(path.name, before, section)
+            if after != before:
+                edits.append((path, before, after))
+        if not holders:  # a new file for each host: Claude Code reads CLAUDE.md, Codex reads AGENTS.md
+            for name in _SECTION_FILES:
+                edits.append((repo / name, None, _with_section(name, b"", section)))
+    else:
+        located = _exclude_file_of(repo)
+        inside = Path(os.path.relpath(home, repo))
+        if located is not None and not inside.is_absolute() and ".." not in inside.parts:
+            exclude, prefix = located
+            entry = f"/{prefix}{inside.as_posix()}/"
+            before = exclude.read_bytes() if exclude.is_file() else None
+            after = _with_exclude_entry(before or b"", entry)
+            if after is not None:
+                edits.append((exclude, before, after))
+                new_folders += _missing_folders(exclude.parent)
     for path, before, _ in edits:
         if before is not None and not os.access(path, os.W_OK):
             raise SetupError(f"{path} is read-only, so setup cannot add to it (make it writable, then run setup again)")
@@ -287,6 +401,14 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
             current = folder
             folder.mkdir()
             undo.made.append(folder)
+        if not in_repo and not (home / ".git").exists():
+            current = home / ".git"
+            undo.trees.append(current)
+            done = subprocess.run(
+                ["git", "init", "-q", "-b", "main"], cwd=home, capture_output=True, text=True, encoding="utf-8"
+            )
+            if done.returncode != 0:
+                raise SetupError(f"git init failed in {home}: {done.stderr.strip() or done.stdout.strip()}")
         for path, text in new_files:
             current = path
             undo.made.append(path)
@@ -317,12 +439,12 @@ def setup_project(repo: Path, answers: SetupAnswers) -> SetupResult:
             f"{reason} Setup undid what it had written, so the project is as it was; fix the problem and run setup again."
         ) from err
 
-    created = [sw_factory_yaml, review_md]
+    created = [sw_factory_yaml, review_md, tailoring_md]
     if work_folder in new_folders:
         created.append(work_folder)
     created += [expected_failures, flaky_tests, lessons]
-    created += [path for path, before, _ in edits if before is None]
-    updated = [path for path, before, _ in edits if before is not None]
+    created += [path for path, before, _ in edits if before is None and in_repo]
+    updated = [path for path, before, _ in edits if before is not None or not in_repo]
     return SetupResult(created=created, updated=updated, conflicts=conflicts)
 
 

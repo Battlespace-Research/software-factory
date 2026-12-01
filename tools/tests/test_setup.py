@@ -12,7 +12,8 @@ import pytest
 import yaml
 
 from swfactory import cli
-from swfactory.config import DEFAULT_HARD_STOPS, factory_home, load_project_config, load_role_table
+from swfactory.config import DEFAULT_HARD_STOPS, check_config_report, factory_home, load_project_config, load_role_table
+from swfactory.locate import find_project
 from swfactory.reviewmd import check_panel_vendor_mix, load_review_md
 from swfactory.setup import SetupAnswers, SetupError, SetupResult, find_conflicts, setup_project
 
@@ -67,6 +68,7 @@ def test_setup_creates_files(repo):
     assert relative(repo, res.created) == [
         "sw-factory.yaml",
         "REVIEW.md",
+        "TAILORING.md",
         "sw-factory/work",
         "sw-factory/baseline/expected-failures.md",
         "sw-factory/baseline/flaky-tests.md",
@@ -663,7 +665,7 @@ def test_cli_setup_prints_the_result_as_json(repo, monkeypatch, capsys):
     put(repo / "AGENTS.md", "- Do not build the solution.\n")
     assert run_cli(monkeypatch, repo, *BASE_ARGV) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["created"] == ["sw-factory.yaml", "REVIEW.md", "sw-factory/work", "sw-factory/baseline/expected-failures.md",
+    assert out["created"] == ["sw-factory.yaml", "REVIEW.md", "TAILORING.md", "sw-factory/work", "sw-factory/baseline/expected-failures.md",
                               "sw-factory/baseline/flaky-tests.md", "sw-factory/lessons.md", ".gitignore"]
     assert out["updated"] == ["AGENTS.md"]
     assert out["conflicts"] == ["AGENTS.md:1: - Do not build the solution."]
@@ -710,3 +712,219 @@ def test_cli_setup_output_is_ascii_even_for_non_ascii_rules(repo, monkeypatch, c
     out = capsys.readouterr().out
     out.encode("ascii")
     assert json.loads(out)["conflicts"] == ["CLAUDE.md:1: Never push — ever."]
+
+
+# --------------------------------------------------------------------------- the beside layout
+
+def run_git(folder: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=folder, check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def exclude_file(folder: Path) -> Path:
+    return folder / run_git(folder, "rev-parse", "--git-path", "info/exclude")
+
+
+def commit_agents(folder: Path, text: str = "- Always run the tests.\n") -> None:
+    put(folder / "AGENTS.md", text)
+    run_git(folder, "add", "AGENTS.md")
+    run_git(folder, "commit", "-q", "-m", "Add the rules")
+
+
+def beside(**overrides) -> SetupAnswers:
+    return make_answers(layout="beside", **overrides)
+
+
+def snapshot_all(folder: Path) -> dict[str, bytes | None]:
+    """Every path under ``folder`` (the product's own .git left out) with its bytes (None for a folder)."""
+    return {
+        p.relative_to(folder).as_posix(): (p.read_bytes() if p.is_file() else None)
+        for p in folder.rglob("*")
+        if ".git" not in p.relative_to(folder).parts
+    }
+
+
+def test_in_repo_setup_creates_tailoring(repo):
+    res = setup_project(repo, make_answers())
+    assert (repo / "TAILORING.md").read_bytes() == (factory_home() / "templates/project/TAILORING.md").read_bytes()
+    assert (repo / "TAILORING.md").read_text(encoding="utf-8").startswith("# Tailoring\n")
+    assert repo / "TAILORING.md" in res.created
+
+
+def test_in_repo_setup_refuses_an_existing_tailoring(repo):
+    put(repo / "TAILORING.md", "mine\n")
+    with pytest.raises(SetupError, match="TAILORING.md"):
+        setup_project(repo, make_answers())
+    assert tree(repo) == {"TAILORING.md"}
+
+
+def test_beside_setup_writes_nothing_tracked_in_the_product(git_repo):
+    commit_agents(git_repo)
+    before = (git_repo / "AGENTS.md").read_bytes()
+    result = setup_project(git_repo, beside())
+    assert run_git(git_repo, "status", "--porcelain") == ""
+    assert (git_repo / "AGENTS.md").read_bytes() == before and not (git_repo / ".gitignore").exists()
+    assert not (git_repo / "CLAUDE.md").exists() and not (git_repo / "sw-factory.yaml").exists()
+    records = git_repo / ".sw-factory"
+    assert (records / ".git").exists() and (records / "TAILORING.md").is_file()
+    assert run_git(records, "symbolic-ref", "--short", "HEAD") == "main"
+    assert "/.sw-factory/" in exclude_file(git_repo).read_text().splitlines()
+    assert find_project(git_repo).layout == "beside"
+    assert find_project(git_repo).root == git_repo.resolve()
+    assert result.updated == [exclude_file(git_repo)]
+    assert sorted(relative(records, result.created)) == sorted([
+        "sw-factory.yaml", "REVIEW.md", "TAILORING.md", "sw-factory/work", "sw-factory/baseline/expected-failures.md",
+        "sw-factory/baseline/flaky-tests.md", "sw-factory/lessons.md",
+    ])
+    assert all(path.is_absolute() for path in result.created + result.updated)
+
+
+def test_beside_yaml_names_the_layout_and_the_way_back_to_the_product(git_repo):
+    setup_project(git_repo, beside())
+    data = yaml.safe_load((git_repo / ".sw-factory/sw-factory.yaml").read_text(encoding="utf-8"))
+    assert (data["layout"], data["product_root"]) == ("beside", "..")
+
+
+def test_beside_records_in_a_deeper_folder(git_repo):
+    setup_project(git_repo, beside(records="deep/records"))
+    data = yaml.safe_load((git_repo / "deep/records/sw-factory.yaml").read_text(encoding="utf-8"))
+    assert data["product_root"] == "../.."
+    assert "/deep/records/" in exclude_file(git_repo).read_text().splitlines()
+    assert find_project(git_repo / "deep/records").root == git_repo.resolve()
+
+
+def test_beside_setup_reports_conflicts_from_the_product_rules(git_repo):
+    commit_agents(git_repo, "- Do not build the solution.\n")
+    result = setup_project(git_repo, beside())
+    assert result.conflicts == ["AGENTS.md:1: - Do not build the solution."]
+
+
+def test_beside_setup_accepts_an_empty_records_folder(git_repo):
+    (git_repo / ".sw-factory").mkdir()
+    setup_project(git_repo, beside())
+    assert (git_repo / ".sw-factory/sw-factory.yaml").is_file() and (git_repo / ".sw-factory/.git").exists()
+
+
+def test_beside_setup_refuses_when_already_set_up(git_repo):
+    setup_project(git_repo, beside())
+    before = snapshot_all(git_repo)
+    exclude = exclude_file(git_repo).read_bytes()
+    with pytest.raises(SetupError, match="already set up"):
+        setup_project(git_repo, beside())
+    assert snapshot_all(git_repo) == before and exclude_file(git_repo).read_bytes() == exclude
+
+
+def test_beside_setup_refuses_a_file_it_would_create(git_repo):
+    put(git_repo / ".sw-factory/REVIEW.md", "mine\n")
+    with pytest.raises(SetupError, match="REVIEW.md"):
+        setup_project(git_repo, beside())
+    assert tree(git_repo / ".sw-factory") == {"REVIEW.md"}
+
+
+def test_beside_setup_finds_the_exclude_file_through_git(git_repo, tmp_path):
+    checkout = tmp_path / "checkout"
+    run_git(git_repo, "worktree", "add", "-q", str(checkout), "-b", "side")
+    assert (checkout / ".git").is_file()
+    setup_project(checkout, beside())
+    assert "/.sw-factory/" in exclude_file(checkout).read_text().splitlines()
+    assert run_git(checkout, "status", "--porcelain") == ""
+
+
+def test_beside_setup_does_not_repeat_the_exclude_line(git_repo):
+    exclude = exclude_file(git_repo)
+    put(exclude, "# mine\n/.sw-factory/\n")
+    result = setup_project(git_repo, beside())
+    assert exclude.read_text() == "# mine\n/.sw-factory/\n" and result.updated == []
+
+
+def test_beside_setup_keeps_an_exclude_file_without_a_final_newline_intact(git_repo):
+    exclude = exclude_file(git_repo)
+    put(exclude, "*.tmp")
+    setup_project(git_repo, beside())
+    assert exclude.read_text().splitlines() == ["*.tmp", "/.sw-factory/"]
+
+
+def test_beside_setup_creates_a_missing_exclude_file(git_repo):
+    exclude = exclude_file(git_repo)
+    exclude.unlink()
+    if not any(exclude.parent.iterdir()):
+        exclude.parent.rmdir()
+    setup_project(git_repo, beside())
+    assert exclude.read_text().splitlines() == ["/.sw-factory/"]
+
+
+def test_beside_setup_below_the_git_root_anchors_the_line_at_the_root(git_repo):
+    sub = git_repo / "plugins" / "radio"
+    sub.mkdir(parents=True)
+    setup_project(sub, beside())
+    assert "/plugins/radio/.sw-factory/" in exclude_file(git_repo).read_text().splitlines()
+    assert run_git(git_repo, "status", "--porcelain") == ""
+
+
+def test_beside_setup_outside_a_git_repo_only_writes_the_records(repo):
+    result = setup_project(repo, beside())
+    assert result.updated == [] and (repo / ".sw-factory/.git").exists()
+    assert not (repo / ".git").exists()
+
+
+def test_beside_setup_with_the_records_elsewhere_names_no_exclude(git_repo, tmp_path):
+    result = setup_project(git_repo, beside(records=str(tmp_path / "records")))
+    assert result.updated == [] and (tmp_path / "records/.git").exists()
+    assert find_project(tmp_path / "records").root == git_repo.resolve()
+
+
+def test_beside_config_check_ok_after_setup(git_repo):
+    setup_project(git_repo, beside())
+    assert check_config_report(git_repo / ".sw-factory").errors == []
+
+
+def test_beside_failure_removes_the_records_and_restores_the_exclude_file(git_repo, monkeypatch):
+    exclude = exclude_file(git_repo)
+    put(exclude, "*.tmp\n")
+    before = snapshot_all(git_repo)
+    real = Path.write_bytes
+
+    def write_bytes(self, data):
+        if self.name == "sw-factory.yaml":
+            raise OSError(errno.ENOSPC, "No space left on device", str(self))
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    with pytest.raises(SetupError, match="No space left"):
+        setup_project(git_repo, beside())
+    monkeypatch.undo()
+    assert snapshot_all(git_repo) == before and exclude.read_text() == "*.tmp\n"
+    assert not (git_repo / ".sw-factory").exists()
+
+
+def test_a_records_path_with_the_in_repo_layout_is_refused(repo):
+    with pytest.raises(SetupError, match="records"):
+        setup_project(repo, make_answers(records="elsewhere"))
+    assert tree(repo) == set()
+
+
+def test_an_unknown_layout_is_refused(repo):
+    with pytest.raises(SetupError, match="layout"):
+        setup_project(repo, make_answers(layout="sideways"))
+    assert tree(repo) == set()
+
+
+def test_cli_setup_beside_prints_paths_relative_to_the_product(git_repo, monkeypatch, capsys):
+    assert run_cli(monkeypatch, git_repo, *BASE_ARGV, "--layout", "beside") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["created"][0] == ".sw-factory/sw-factory.yaml" and ".sw-factory/TAILORING.md" in out["created"]
+    assert out["updated"] == [".git/info/exclude"]
+    assert find_project(git_repo).layout == "beside"
+
+
+def test_cli_setup_takes_a_records_path(git_repo, monkeypatch, capsys):
+    assert run_cli(monkeypatch, git_repo, *BASE_ARGV, "--layout", "beside", "--records", "ops/factory") == 0
+    capsys.readouterr()
+    assert (git_repo / "ops/factory/sw-factory.yaml").is_file()
+
+
+def test_cli_setup_prints_a_path_outside_the_product_as_absolute(git_repo, tmp_path, monkeypatch, capsys):
+    records = tmp_path / "records"
+    assert run_cli(monkeypatch, git_repo, *BASE_ARGV, "--layout", "beside", "--records", str(records)) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["created"][0] == (records / "sw-factory.yaml").as_posix() and out["updated"] == []
