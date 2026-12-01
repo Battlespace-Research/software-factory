@@ -64,7 +64,8 @@ review:
   # each unresolved blocker or major becomes a Fix follow-up, and the task carries on to its tester. A project that
   # wants a stop there instead adds third-failed-round to hard_stops.
   max_rounds: 5
-  # Check that a reviewer's sandbox can run what it needs before a review round; false skips the check.
+  # false turns off the check that refuses FACTORY_CODEX_ARGS options which would change a reviewer's sandbox,
+  # approvals, output file or working folder. Every review run under it says sandbox-check=off in its stamp.
   sandbox_check: true
 
 # Situations where the factory halts and asks the owner, in both modes. Remove an id only on purpose.
