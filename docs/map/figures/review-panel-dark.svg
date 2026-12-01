@@ -96,7 +96,7 @@
         <text class="t-sub" x="970" y="130" text-anchor="middle">next step in Figure 3</text>
         <rect class="node" x="880" y="168" width="180" height="56" rx="6"/>
         <text class="t-name" x="970" y="194" text-anchor="middle">Disposition + fix</text>
-        <text class="t-sub" x="970" y="210" text-anchor="middle">same lenses re-review</text>
+        <text class="t-sub" x="970" y="210" text-anchor="middle">blocking lenses re-review</text>
         <rect class="node" x="880" y="248" width="180" height="56" rx="6"/>
         <text class="t-name" x="970" y="274" text-anchor="middle">Follow-up tickets</text>
         <text class="t-sub" x="970" y="290" text-anchor="middle">maintainability minors</text>

@@ -412,7 +412,7 @@
         <text class="t-sub" x="542" y="202" text-anchor="middle">1 cross-vendor review</text>
         <rect class="node" x="632" y="160" width="140" height="56" rx="6"/>
         <text class="t-name" x="702" y="186" text-anchor="middle">Plan mode + TDD</text>
-        <text class="t-sub" x="702" y="202" text-anchor="middle">1–5 tasks</text>
+        <text class="t-sub" x="702" y="202" text-anchor="middle">1–5 tasks · plan reviewed</text>
         <rect class="node" x="792" y="160" width="140" height="56" rx="6"/>
         <text class="t-name" x="862" y="186" text-anchor="middle">Verify command</text>
         <text class="t-sub" x="862" y="202" text-anchor="middle">vs. baseline</text>
@@ -465,12 +465,12 @@
     <div class="figure-head">
       <span class="fig-num">Figure 3</span>
       <h2>The task loop inside Build and Test</h2>
-      <p class="caption">Every plan task runs this loop. The review is a panel of reviewers, each looking for one kind of problem (Figure 4), and each writes its verdict on the first line of its review file. Tags name the role; the model comes from the role table.</p>
+      <p class="caption">Every plan task runs this loop. The review is a panel of reviewers, each looking for one kind of problem (Figure 4), and each writes its verdict on the first line of its review file. Up to five rounds: two full, then confirmation only; a blocker or major still open after round 5 is logged as a Fix follow-up and the task goes on. The tester runs the quick verify and the task's own acceptance check; a documents-only task has none. The full verify runs once per item, at the merge gate. Tags name the role; the model comes from the role table.</p>
     </div>
     <div class="diagram-container">
       <svg viewBox="0 0 1280 404" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sf-loop-title sf-loop-desc">
         <title id="sf-loop-title">Per-task build and review loop</title>
-        <desc id="sf-loop-desc">A task is implemented test-first, verified, reviewed by a panel of reviewers, fixed and re-reviewed up to three rounds, checked by an independent tester, and closed, with a hard stop to the owner after a third failed round.</desc>
+        <desc id="sf-loop-desc">A task is implemented test-first, verified, reviewed by a panel of reviewers, fixed and re-reviewed for up to five rounds (two full, then confirmation only), checked by an independent tester with the task's own checks, and closed; findings still open after the last round become Fix follow-ups and the task goes on.</desc>
         <defs>
           <marker id="lp-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon class="mk" points="0 0, 8 3, 0 6"/></marker>
         </defs>
@@ -500,7 +500,7 @@
 
         <path class="edge" d="M600,248 H544" marker-end="url(#lp-arrow)"/>
         <rect class="mask" x="550" y="230" width="44" height="12" rx="2"/>
-        <text class="t-label" x="572" y="239" text-anchor="middle">3RD FAIL</text>
+        <text class="t-label" x="572" y="239" text-anchor="middle">ROUND 5</text>
 
         <path class="edge-dash" d="M952,152 V320 Q952,328 944,328 H272 Q264,328 264,320 V152" marker-end="url(#lp-arrow)"/>
         <rect class="mask" x="584" y="308" width="32" height="12" rx="2"/>
@@ -519,13 +519,13 @@
         <rect class="node" x="376" y="88" width="144" height="64" rx="6"/>
         <rect class="tag" x="384" y="94" width="28" height="12" rx="2"/><text class="t-tag" x="398" y="103" text-anchor="middle">CMD</text>
         <text class="t-name" x="448" y="122" text-anchor="middle">Verify</text>
-        <text class="t-sub" x="448" y="138" text-anchor="middle">one command · baseline</text>
+        <text class="t-sub" x="448" y="138" text-anchor="middle">quick verify · baseline</text>
 
         <rect class="mask" x="560" y="88" width="160" height="64" rx="6"/>
         <rect class="focal" x="560" y="88" width="160" height="64" rx="6"/>
         <rect class="tag-accent" x="568" y="94" width="28" height="12" rx="2"/><text class="t-tag-accent" x="582" y="103" text-anchor="middle">REV</text>
         <text class="t-name" x="640" y="122" text-anchor="middle">Review panel</text>
-        <text class="t-sub" x="640" y="138" text-anchor="middle">4 lenses · see Figure 4</text>
+        <text class="t-sub" x="640" y="138" text-anchor="middle">lenses by track · Fig. 4</text>
 
         <polygon class="node" points="796,84 832,120 796,156 760,120"/>
         <text class="t-name" x="796" y="124" text-anchor="middle">Verdict</text>
@@ -533,7 +533,7 @@
         <rect class="node" x="872" y="88" width="160" height="64" rx="6"/>
         <rect class="tag" x="880" y="94" width="28" height="12" rx="2"/><text class="t-tag" x="894" y="103" text-anchor="middle">TEST</text>
         <text class="t-name" x="952" y="122" text-anchor="middle">Independent tester</text>
-        <text class="t-sub" x="952" y="138" text-anchor="middle">Sonnet 5.5 · reports only</text>
+        <text class="t-sub" x="952" y="138" text-anchor="middle">quick + acceptance check</text>
 
         <rect class="node" x="1072" y="96" width="128" height="48" rx="24"/>
         <text class="t-name" x="1136" y="118" text-anchor="middle">Close task</text>
@@ -542,13 +542,13 @@
         <rect class="node" x="600" y="216" width="160" height="64" rx="6"/>
         <rect class="tag" x="608" y="222" width="28" height="12" rx="2"/><text class="t-tag" x="622" y="231" text-anchor="middle">IMPL</text>
         <text class="t-name" x="680" y="250" text-anchor="middle">Disposition + fix</text>
-        <text class="t-sub" x="680" y="266" text-anchor="middle">logged · max 3 rounds</text>
+        <text class="t-sub" x="680" y="266" text-anchor="middle">2 full + 3 confirm rounds</text>
 
         <rect class="mask" x="384" y="216" width="160" height="64" rx="6"/>
         <rect class="sec" x="384" y="216" width="160" height="64" rx="6"/>
-        <rect class="tag" x="392" y="222" width="28" height="12" rx="2"/><text class="t-tag" x="406" y="231" text-anchor="middle">STOP</text>
-        <text class="t-name" x="464" y="250" text-anchor="middle">Owner decides</text>
-        <text class="t-sub" x="464" y="266" text-anchor="middle">hard stop · gate list</text>
+        <rect class="tag" x="392" y="222" width="28" height="12" rx="2"/><text class="t-tag" x="406" y="231" text-anchor="middle">FIX</text>
+        <text class="t-name" x="464" y="250" text-anchor="middle">Fix follow-ups</text>
+        <text class="t-sub" x="464" y="266" text-anchor="middle">logged · task goes on</text>
 
         <!-- Legend -->
         <line class="hair" x1="24" y1="356" x2="1256" y2="356"/>
@@ -558,7 +558,7 @@
         <text class="t-legend" x="124" y="380">Review panel, Figure 4</text>
         <rect class="mask" x="300" y="370" width="20" height="14" rx="3"/>
         <rect class="sec" x="300" y="370" width="20" height="14" rx="3"/>
-        <text class="t-legend" x="328" y="380">Hard stop: a person decides</text>
+        <text class="t-legend" x="328" y="380">Logged as a Fix follow-up</text>
         <path class="edge-dash" d="M508,377 H540" marker-end="url(#lp-arrow)"/>
         <text class="t-legend" x="548" y="380">Loop-back</text>
         <rect class="tag" x="636" y="371" width="28" height="12" rx="2"/><text class="t-tag" x="650" y="380" text-anchor="middle">ROLE</text>
@@ -572,7 +572,7 @@
     <div class="figure-head">
       <span class="fig-num">Figure 4</span>
       <h2>The review panel</h2>
-      <p class="caption">Each lens reviews the same change at the same time, using its own checklist from the project's <code>REVIEW.md</code>. The round ends only when every lens has reported. A blocker or major finding from any lens sends the task back for fixes. Maintainability findings on their own never block: they become follow-up tickets. A Fix runs correctness and security, a Feature adds maintainability, and an Epic runs all four, plus any lenses a project adds, such as UX or performance. Three lenses also get one of Matt Pocock's skills, its text inlined in their prompt, as guidance for their lens, never running it: correctness <code>tdd</code>, maintainability <code>codebase-design</code>, and spec compliance <code>domain-modeling</code> when the project keeps a <code>CONTEXT.md</code> or ADRs. Security gets none. Each review's stamp records which skill text it got.</p>
+      <p class="caption">Each lens reviews the same change at the same time, using its own checklist from the project's <code>REVIEW.md</code>. The round ends only when every lens has reported. A blocker or major finding from any lens sends the task back for fixes. Maintainability findings on their own never block: they become follow-up tickets. Which lenses review a task depends on its track and on the task: a Fix gets correctness; a Feature gets correctness on every task, security when the task touches a security surface, maintainability above 300 lines of code, and spec compliance on its last task over the whole Feature; an Epic gets correctness, security and spec on every task and maintainability on each milestone's last task. A project can change the sets and add lenses, such as UX or performance. Rounds 1 and 2 review the whole change; later rounds only confirm the fixes, and only the lenses that blocked run again. A blocker or major counts only when it names its failure case. Three lenses also get one of Matt Pocock's skills, its text inlined in their prompt, as guidance for their lens, never running it: correctness <code>tdd</code>, maintainability <code>codebase-design</code>, and spec compliance <code>domain-modeling</code> when the project keeps a <code>CONTEXT.md</code> or ADRs. Security gets none. Each review's stamp records which skill text it got.</p>
     </div>
     <div class="diagram-container">
       <svg viewBox="0 0 1280 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sf-panel-title sf-panel-desc">
@@ -648,7 +648,7 @@
         <text class="t-sub" x="970" y="130" text-anchor="middle">next step in Figure 3</text>
         <rect class="node" x="880" y="168" width="180" height="56" rx="6"/>
         <text class="t-name" x="970" y="194" text-anchor="middle">Disposition + fix</text>
-        <text class="t-sub" x="970" y="210" text-anchor="middle">same lenses re-review</text>
+        <text class="t-sub" x="970" y="210" text-anchor="middle">blocking lenses re-review</text>
         <rect class="node" x="880" y="248" width="180" height="56" rx="6"/>
         <text class="t-name" x="970" y="274" text-anchor="middle">Follow-up tickets</text>
         <text class="t-sub" x="970" y="290" text-anchor="middle">maintainability minors</text>
@@ -776,6 +776,24 @@
           <tr><td class="mono">F17</td><td>The largest track is renamed from Program to Epic: the track <code>epic</code>, work ids <code>EPIC-&lt;n&gt;</code> and the templates in <code>templates/work/epic/</code>. Fix and Feature are unchanged.</td><td class="mono">2026-10-21</td></tr>
           <tr><td class="mono">F18</td><td>Three lens reviewers get one of Matt Pocock's skills as guidance, its text inlined in their prompt, never running it: correctness <code>tdd</code>, maintainability <code>codebase-design</code>, spec compliance <code>domain-modeling</code> (when the project has a <code>CONTEXT.md</code> or ADRs); security none. Each review's stamp records the skill text used. New: <code>sw-factory prompt render --reference-skill</code> and <code>sw-factory skills path</code>; the README shows which reviewers run on each track.</td><td class="mono">2026-10-21</td></tr>
           <tr><td class="mono">F19</td><td>The documentation is project-generic: references to specific BSI products and projects, and to one machine's local paths and usernames, are removed or generalized everywhere, including earlier decision rows and the v1 records.</td><td class="mono">2026-10-21</td></tr>
+          <tr><td class="mono">F20</td><td>A Tweak lane: a small adjustment the owner wants made gets no work item; intake makes it, runs the check that proves it, and commits only after the owner approves.</td><td class="mono">2026-11-12</td></tr>
+          <tr><td class="mono">F21</td><td>A merge of the base after the last passing review needs no new review round when it only took the base's files.</td><td class="mono">2026-11-12</td></tr>
+          <tr><td class="mono">F22</td><td>From round 2 the review panel runs only the lenses whose latest review blocked; a lens that passed is carried.</td><td class="mono">2026-11-12</td></tr>
+          <tr><td class="mono">F23</td><td>Fewer late findings: correctness reports everything in one pass, and the implementer checks each fix against every input, path and file its finding names.</td><td class="mono">2026-11-12</td></tr>
+          <tr><td class="mono">F24</td><td>Review rounds: five, two full then confirmation only; findings still open after the last round become Fix follow-ups and the task goes on. The <code>third-failed-round</code> stop is optional.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F25</td><td>A blocker or major names its failure case; the implementer weighs findings and declines hardening beyond the spec.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F26</td><td>Lighter reviewer sets per track, with <code>when:</code> rules in <code>REVIEW.md</code>: security on a security surface, maintainability above 300 lines of code, spec on the last task.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F27</td><td>Proportionate testing: the full verify once per item at the merge gate; a task's tester runs the quick verify and its acceptance check; flaky tests listed and set aside; a passing run is cited, not repeated.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F28</td><td>Test failures the change did not cause: unreachable tests become Fix follow-ups, an environment crash gets one rerun, a tester FAIL after the last round gets one fix and one retry.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F29</td><td>The merge gate ignores other work items' files and the project's rule files; the size cap defaults to 1000 lines and measures only the item's own commits on a single branch.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F30</td><td>Staying inside the factory: the session's model is checked against its role; an impactful departure is the owner's question, a minor one is logged.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F31</td><td>A choice that narrows or widens an approved requirement is an amendment, put to the owner and applied to every line with the same wording.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F32</td><td>Intake names the work item a Fix waits for, and the clients of a service whose listening changes.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F33</td><td>The real thing first: a full-scale pass early, one real case by hand, new real-system tests run by hand before review.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F34</td><td>A script or fake that mirrors another system lists and tests every branch of that system's code.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F35</td><td>A store or client with requests in flight lists its inputs and timing cases, with a test for each.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F36</td><td>CI etiquette: read a run at most every 10 minutes, rerun it whole, and CI by track if the project chooses.</td><td class="mono">2026-11-30</td></tr>
+          <tr><td class="mono">F37</td><td>A Feature's plan gets a document review against its spec before the owner's plan checkpoint. Version 0.5.0.</td><td class="mono">2026-11-30</td></tr>
         </tbody>
       </table>
     </div>

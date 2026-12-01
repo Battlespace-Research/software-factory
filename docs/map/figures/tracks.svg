@@ -96,7 +96,7 @@
         <text class="t-sub" x="542" y="202" text-anchor="middle">1 cross-vendor review</text>
         <rect class="node" x="632" y="160" width="140" height="56" rx="6"/>
         <text class="t-name" x="702" y="186" text-anchor="middle">Plan mode + TDD</text>
-        <text class="t-sub" x="702" y="202" text-anchor="middle">1–5 tasks</text>
+        <text class="t-sub" x="702" y="202" text-anchor="middle">1–5 tasks · plan reviewed</text>
         <rect class="node" x="792" y="160" width="140" height="56" rx="6"/>
         <text class="t-name" x="862" y="186" text-anchor="middle">Verify command</text>
         <text class="t-sub" x="862" y="202" text-anchor="middle">vs. baseline</text>

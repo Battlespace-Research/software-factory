@@ -57,8 +57,8 @@ It also plans for change. Models get replaced often, so every model is named in 
 |---|---|---|---|
 | **Plan** | Research, then a grilling interview, one question at a time | `intent.md`, `decisions.md` | The owner accepts the intent |
 | **Design** | Spec, reviewed by one Claude and one GPT reviewer | `spec.md`, `reviews/` | The owner approves the spec |
-| **Build** | Plan, then the task loop for every task | `plan.md`, commits | The owner accepts the plan |
-| **Test** | Verify command, independent tester, milestone demos | Verify output, `demo/` | The owner reviews the demo |
+| **Build** | Plan, reviewed by the other vendor's model, then the task loop for every task | `plan.md`, commits | The owner accepts the plan |
+| **Test** | Each task's quick verify and acceptance check, run by an independent tester; the full verify once per item; milestone demos | Verify output, `demo/` | The owner reviews the demo |
 | **Deploy** | Merge gate, then release: desktop installer and/or Helm | Changelog, release record | A person merges and releases |
 | **Maintain** | Signals checked against normal ranges, plus a retro at close | New `intent.md`, lessons | Whoever is on call triages |
 
@@ -80,7 +80,7 @@ When work outgrows its track, it steps up and keeps its history.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/map/figures/task-loop-dark.svg">
-  <img alt="A task is implemented test-first, verified, reviewed by a panel, fixed and re-reviewed up to three rounds, checked by an independent tester, and closed. A third failed round stops for the owner." src="docs/map/figures/task-loop.svg">
+  <img alt="A task is implemented test-first, verified, reviewed by a panel, fixed and re-reviewed for up to five rounds (two full, then confirmation only), checked by an independent tester, and closed. Findings still open after the last round become Fix follow-ups." src="docs/map/figures/task-loop.svg">
 </picture>
 
 Every planned task follows the same loop:
@@ -88,11 +88,11 @@ Every planned task follows the same loop:
 2. Run the project's verify command.
 3. Have the review panel review it.
 4. Answer every finding: accepted, modified or declined, with a reason.
-5. Get re-reviewed. A third failed round stops for the owner.
-6. An independent tester, who never edits product code, checks the result.
+5. Get re-reviewed. Rounds 1 and 2 review the whole change; rounds 3 to 5 only confirm that the findings are resolved and the fixes brought in nothing serious. A blocker or major still open after round 5 becomes a Fix follow-up, and the task carries on.
+6. An independent tester, who never edits product code, runs the quick verify and the task's own acceptance check. A task that changed only documents needs no tester.
 7. Close the task.
 
-"Done" always means pasted verify output, compared with a baseline of known failures rather than with "green".
+"Done" always means pasted verify output, compared with a baseline of known failures rather than with "green". The full verify runs once per work item, at the merge gate (and at each Epic milestone demo); a run that would only repeat a passing run on unchanged code is cited, not run again. Known flaky tests, listed with the Fix that will cure each, do not fail a run, and nor do failures in tests the change cannot reach: they become Fix follow-ups.
 
 ## The review panel
 
@@ -107,22 +107,24 @@ Reviewers work in parallel, each with one lens and a checklist from the project'
 - **Maintainability**
 - **Spec compliance**
 
-At least one lens comes from the other vendor than the author: by default correctness and security, which every track runs.
+At least one lens comes from the other vendor than the author: by default correctness, which every task of every track gets.
 
 Each reviewer:
 - writes its verdict on the first line of its review file;
 - reads the code before reading the implementer's summary;
 - re-checks its own earlier findings in the next round.
 
-A blocker or major finding from any lens sends the task back. Maintainability findings alone never block; they become follow-up tickets.
+A blocker or major finding from any lens sends the task back, but only one that names its failure case: the input or sequence that triggers it, who meets it in normal use, and what goes wrong. Anything less is a minor. The implementer weighs each finding rather than accepting them all, and declines hardening the spec does not ask for. Maintainability findings alone never block; they become follow-up tickets.
 
 ### Which reviewers run on each track
 
 | Track | Correctness | Security | Maintainability | Spec compliance |
 |---|---|---|---|---|
-| Fix | ✓ | ✓ | — | — |
-| Feature | ✓ | ✓ | ✓ | — |
-| Epic | ✓ | ✓ | ✓ | ✓ |
+| Fix | every task | — | — | — |
+| Feature | every task | tasks that touch a security surface (a network surface, authentication, secrets, outside input, containers, deployment charts) | tasks that change more than 300 lines of code (tests and documents not counted) | the last task, over the whole item against its spec |
+| Epic | every task | every task | each milestone's last task, over the whole milestone | every task |
+
+Rounds 1 and 2 run the lenses in full; from round 2 a lens that passed is not run again, and rounds 3 to 5 only confirm the fixes. The review prompts say which kind of round it is.
 
 Each lens is one reviewer. How it runs depends on the host, the app the factory runs in; the table assumes the host's own model wrote the change, as it normally does:
 
@@ -135,7 +137,7 @@ Each lens is one reviewer. How it runs depends on the host, the app the factory 
 
 A reviewer reads its reference skill, one of Matt Pocock's, as guidance for its lens: `tdd` to judge whether the tests really prove the change, `codebase-design` for the deep-module vocabulary that makes maintainability findings concrete, and `domain-modeling` for checking the change against the project's own glossaries and decision records, which the spec reviewer is given whenever the project has them. The factory inlines the skill's text (its `SKILL.md` and the notes listed for it in `config/skills.yaml`) into the reviewer's prompt, so every reviewer gets it whichever way it runs, and the review's provenance stamp records which skill text it got (`reference=tdd sha256:…`). Only skills installed for your user count, never a project's own copy. The reviewer never runs the skill: it follows none of its steps, runs none of its commands, spawns no agents and writes no files because of it, and replies with the same review format. If the skill is not installed, the reviewer is told so and reviews without it.
 
-These are the defaults. Each project sets the lenses of each track in its `REVIEW.md` (under `tracks:`), and the models come from `config/roles.yaml` (see [Roles and models](#roles-and-models)).
+These are the defaults. Each project sets the lenses of each track in its `REVIEW.md` (under `tracks:`, with `when:` for the lenses that run only on some tasks), and the models come from `config/roles.yaml` (see [Roles and models](#roles-and-models)).
 
 ## Roles and models
 
@@ -168,7 +170,10 @@ The factory's own **evals** are real past tasks rerun whenever a model, skill or
   - changes to auth, money handling or schemas;
   - new dependencies;
   - production data;
-  - a third failed review round.
+  - business decisions nothing settles.
+
+  A project may add its own, and may keep the older stop at the last failed review round (`third-failed-round`); by default, findings still open after the last round become Fix follow-ups instead.
+- **Staying inside the factory.** Each session checks it runs its role's model and effort when it starts, resumes and changes stage. A departure that changes what is built, reviewed, tested or approved is put to you as a question of its own, and that work waits; a minor one is only logged.
 - **Sessions hand off cleanly.** `progress.md` is the resume point, every step commits, and a session hands over near its token budget.
 
 A project set up for the factory gets:

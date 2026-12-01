@@ -2,7 +2,7 @@
 
 This guide sets up the factory on your machine, for Claude Code, for Codex, or for both. Once it is done, go on to [Using the factory](using-the-factory.md).
 
-> **Version 0.4.0.** The `claude` and `codex` commands below were checked against the help text of Claude Code 2.1.294 and Codex CLI 0.163.0 on Windows 11, and `claude plugin validate` passes on the plugin; the third-party install commands are the ones their publishers document. The first full install on a teammate's machine is part of the v1 acceptance run, so tell the factory's maintainers about anything that does not work as written here.
+> **Version 0.5.0.** The `claude` and `codex` commands below were checked against the help text of Claude Code 2.1.294 and Codex CLI 0.163.0 on Windows 11, and `claude plugin validate` passes on the plugin; the third-party install commands are the ones their publishers document. The first full install on a teammate's machine is part of the v1 acceptance run, so tell the factory's maintainers about anything that does not work as written here.
 
 ## What you install
 
@@ -61,7 +61,7 @@ sw-factory --version
 where python        # PowerShell: where.exe python; Linux or macOS: which -a python
 ```
 
-`sw-factory --version` prints `0.4.0`. The first `python` listed must be your own, the one your projects use, not one inside the factory's clone or pipx's folders. If it is the factory's, take that folder off the PATH and install the command as above.
+`sw-factory --version` prints `0.5.0`. The first `python` listed must be your own, the one your projects use, not one inside the factory's clone or pipx's folders. If it is the factory's, take that folder off the PATH and install the command as above.
 
 **Keep the clone where it is.** The editable install runs the command from the clone, and the command reads the factory's role table, skills list, prompts and project templates (`config/`, `prompts/`, `templates/`) from it. Moving or deleting the clone breaks the command.
 
@@ -183,11 +183,24 @@ Keep the command and the plugin on the same version: `sw-factory --version` and 
 - **Claude Code:** `claude plugin marketplace update bsri-factory`, then `claude plugin update bsri-sw-factory@bsri-factory`, then restart Claude Code.
 - **Codex:** `codex plugin marketplace upgrade bsri-factory`, then check the version with `codex plugin list --marketplace bsri-factory`. If it still shows the old version, remove and add the plugin again: `codex plugin remove bsri-sw-factory@bsri-factory`, then `codex plugin add bsri-sw-factory@bsri-factory`.
 
+## Upgrading from 0.4.0
+
+Version 0.5.0 brings in rules an earlier project settled while running the factory every day (decisions F24 to F37 in `docs/decisions.md`): fewer, lighter review rounds that never stop the work for you, severity that has to name a failure case, lighter reviewer sets per track, the full verify once per work item instead of at every task, and plan rules for the kinds of task that kept failing late.
+
+1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints `0.5.0`.
+2. **`sw-factory.yaml`**, in each project, only if you want the new defaults (nothing breaks if you leave it):
+   - `review.max_rounds: 5` (was 3). Rounds 1 and 2 review the whole change; later rounds only confirm the fixes.
+   - Remove `third-failed-round` from `hard_stops` to have findings still open after the last round become Fix follow-ups while the task carries on. Keep it to keep the old stop.
+   - `merge.size_cap`: the new default is 1000. With `branching: single` the gate now measures only the item's own commits, so a cap you set very high to get past a long-lived branch can come down.
+3. **`REVIEW.md`**, in each project, only if you want the lighter reviewer sets: `fix: [correctness]`, `feature: [correctness, security, maintainability, spec]`, and a `when:` block (copy it from `templates/project/REVIEW.md`). Without `when:`, every lens of a track reviews every task, as before. A per-lens line repeating the confirmation-round rule can go: the prompts now say which kind of round it is.
+4. **`sw-factory/baseline/flaky-tests.md`**: copy it from `templates/project/flaky-tests.md` and list any test you know to be flaky, with its Fix item.
+5. **Work items in progress** carry on. A task's tester now runs the quick verify and the plan's acceptance check for the task; a plan written before 0.5.0 names none, so the tester runs the quick verify alone until the plan is amended.
+
 ## Upgrading from 0.3.0
 
 Version 0.4.0 inlines a reference skill's text into three review lenses' prompts (decision F18 in `docs/decisions.md`): correctness gets `tdd`, maintainability `codebase-design`, and spec compliance `domain-modeling` in projects with a `CONTEXT.md` or ADRs. Projects need no change; the skills must be installed for your user (a project's own copy is never used).
 
-1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints `0.4.0`.
+1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints the current version, and the steps of [Upgrading from 0.4.0](#upgrading-from-040) apply too.
 2. **Install `codebase-design`** if you do not have it: it is now required. Run the Matt Pocock skills command of step 4 again and pick it (and `domain-modeling`, if your projects keep a `CONTEXT.md` or ADRs).
 3. **Check:** `sw-factory skills check --host claude` and `sw-factory skills check --host codex` print `present codebase-design`. A lens whose reference skill is missing still runs, without it, and the review panel says so.
 
@@ -196,7 +209,7 @@ Version 0.4.0 inlines a reference skill's text into three review lenses' prompts
 Version 0.3.0 renamed the largest track from Program to Epic (decision F17 in `docs/decisions.md`): the track is `epic`, its work ids are `EPIC-<n>` and its templates are in `templates/work/epic/`. The command, the plugin and the skills keep their names, and Fix and Feature work items carry on as they are. If you installed 0.2.0:
 
 1. **Before you update, finish any open `PRG-<n>` items with 0.2.0.** 0.3.0 does not read them, and once you run `git pull` in the clone the editable install is already 0.3.0 or later (there is no 0.2.0 tag to go back to). An item you cannot finish first has to be opened again as an Epic after the update (`sw-factory work new --track epic …`), with its files carried over by hand.
-2. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints the current version, `0.4.0`, and the steps of [Upgrading from 0.3.0](#upgrading-from-030) apply too.
+2. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints the current version, and the steps of [Upgrading from 0.3.0](#upgrading-from-030) and later apply too.
 3. **`REVIEW.md`**, in each project set up with 0.2.0: under `tracks:`, rename the `program:` key to `epic:` and keep its lenses. Until you do, `sw-factory config check --project .` reports `unknown track 'program'`, and every review panel fails, on every track, because the panel cannot load `REVIEW.md`.
 4. **`CLAUDE.md` and `AGENTS.md`**, in each such project: in the factory's section, between `<!-- sw-factory:begin -->` and `<!-- sw-factory:end -->`, change `PRG-<n>-<slug>` to `EPIC-<n>-<slug>`. Setup cannot refresh the section: it runs once per project and stops when `sw-factory.yaml` exists.
 

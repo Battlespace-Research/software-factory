@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 404" width="1280" height="404" role="img" aria-labelledby="task-loop-dark-title task-loop-dark-desc">
         <title id="task-loop-dark-title">Per-task build and review loop</title>
-        <desc id="task-loop-dark-desc">A task is implemented test-first, verified, reviewed by a panel of reviewers, fixed and re-reviewed up to three rounds, checked by an independent tester, and closed, with a hard stop to the owner after a third failed round.</desc>
+        <desc id="task-loop-dark-desc">A task is implemented test-first, verified, reviewed by a panel of reviewers, fixed and re-reviewed for up to five rounds (two full, then confirmation only), checked by an independent tester with the task's own checks, and closed; findings still open after the last round become Fix follow-ups and the task goes on.</desc>
   <style>
   .bg { fill: #2d3142; }
   .mask { fill: #2d3142; }
@@ -55,7 +55,7 @@
 
         <path class="edge" d="M600,248 H544" marker-end="url(#lp-arrow)"/>
         <rect class="mask" x="550" y="230" width="44" height="12" rx="2"/>
-        <text class="t-label" x="572" y="239" text-anchor="middle">3RD FAIL</text>
+        <text class="t-label" x="572" y="239" text-anchor="middle">ROUND 5</text>
 
         <path class="edge-dash" d="M952,152 V320 Q952,328 944,328 H272 Q264,328 264,320 V152" marker-end="url(#lp-arrow)"/>
         <rect class="mask" x="584" y="308" width="32" height="12" rx="2"/>
@@ -74,13 +74,13 @@
         <rect class="node" x="376" y="88" width="144" height="64" rx="6"/>
         <rect class="tag" x="384" y="94" width="28" height="12" rx="2"/><text class="t-tag" x="398" y="103" text-anchor="middle">CMD</text>
         <text class="t-name" x="448" y="122" text-anchor="middle">Verify</text>
-        <text class="t-sub" x="448" y="138" text-anchor="middle">one command · baseline</text>
+        <text class="t-sub" x="448" y="138" text-anchor="middle">quick verify · baseline</text>
 
         <rect class="mask" x="560" y="88" width="160" height="64" rx="6"/>
         <rect class="focal" x="560" y="88" width="160" height="64" rx="6"/>
         <rect class="tag-accent" x="568" y="94" width="28" height="12" rx="2"/><text class="t-tag-accent" x="582" y="103" text-anchor="middle">REV</text>
         <text class="t-name" x="640" y="122" text-anchor="middle">Review panel</text>
-        <text class="t-sub" x="640" y="138" text-anchor="middle">4 lenses · see Figure 4</text>
+        <text class="t-sub" x="640" y="138" text-anchor="middle">lenses by track · Fig. 4</text>
 
         <polygon class="node" points="796,84 832,120 796,156 760,120"/>
         <text class="t-name" x="796" y="124" text-anchor="middle">Verdict</text>
@@ -88,7 +88,7 @@
         <rect class="node" x="872" y="88" width="160" height="64" rx="6"/>
         <rect class="tag" x="880" y="94" width="28" height="12" rx="2"/><text class="t-tag" x="894" y="103" text-anchor="middle">TEST</text>
         <text class="t-name" x="952" y="122" text-anchor="middle">Independent tester</text>
-        <text class="t-sub" x="952" y="138" text-anchor="middle">Sonnet 5.5 · reports only</text>
+        <text class="t-sub" x="952" y="138" text-anchor="middle">quick + acceptance check</text>
 
         <rect class="node" x="1072" y="96" width="128" height="48" rx="24"/>
         <text class="t-name" x="1136" y="118" text-anchor="middle">Close task</text>
@@ -97,13 +97,13 @@
         <rect class="node" x="600" y="216" width="160" height="64" rx="6"/>
         <rect class="tag" x="608" y="222" width="28" height="12" rx="2"/><text class="t-tag" x="622" y="231" text-anchor="middle">IMPL</text>
         <text class="t-name" x="680" y="250" text-anchor="middle">Disposition + fix</text>
-        <text class="t-sub" x="680" y="266" text-anchor="middle">logged · max 3 rounds</text>
+        <text class="t-sub" x="680" y="266" text-anchor="middle">2 full + 3 confirm rounds</text>
 
         <rect class="mask" x="384" y="216" width="160" height="64" rx="6"/>
         <rect class="sec" x="384" y="216" width="160" height="64" rx="6"/>
-        <rect class="tag" x="392" y="222" width="28" height="12" rx="2"/><text class="t-tag" x="406" y="231" text-anchor="middle">STOP</text>
-        <text class="t-name" x="464" y="250" text-anchor="middle">Owner decides</text>
-        <text class="t-sub" x="464" y="266" text-anchor="middle">hard stop · gate list</text>
+        <rect class="tag" x="392" y="222" width="28" height="12" rx="2"/><text class="t-tag" x="406" y="231" text-anchor="middle">FIX</text>
+        <text class="t-name" x="464" y="250" text-anchor="middle">Fix follow-ups</text>
+        <text class="t-sub" x="464" y="266" text-anchor="middle">logged · task goes on</text>
 
         <!-- Legend -->
         <line class="hair" x1="24" y1="356" x2="1256" y2="356"/>
@@ -113,7 +113,7 @@
         <text class="t-legend" x="124" y="380">Review panel, Figure 4</text>
         <rect class="mask" x="300" y="370" width="20" height="14" rx="3"/>
         <rect class="sec" x="300" y="370" width="20" height="14" rx="3"/>
-        <text class="t-legend" x="328" y="380">Hard stop: a person decides</text>
+        <text class="t-legend" x="328" y="380">Logged as a Fix follow-up</text>
         <path class="edge-dash" d="M508,377 H540" marker-end="url(#lp-arrow)"/>
         <text class="t-legend" x="548" y="380">Loop-back</text>
         <rect class="tag" x="636" y="371" width="28" height="12" rx="2"/><text class="t-tag" x="650" y="380" text-anchor="middle">ROLE</text>

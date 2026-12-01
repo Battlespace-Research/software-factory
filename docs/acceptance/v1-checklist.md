@@ -12,7 +12,7 @@ Write what happened in `docs/acceptance/<date>-v1-results.md`, using the record 
 
 These change your machine's host configuration, so they are yours to do.
 
-1. **The `sw-factory` command.** `sw-factory --version` prints `0.4.0` in a new terminal, and in a session of each host when you ask the agent to run it ([install guide](../guide/install.md), step 1). If it does not, install the command as step 1 says, with `pipx install -e <factory-clone>/tools` (`<factory-clone>` is the folder where you cloned this repository) or by putting only `sw-factory.exe` on the PATH, never the factory's `.venv\Scripts` folder, and restart both hosts. Then check that the first `python` that `where python` lists is your own, not one inside the factory's clone or pipx's folders: otherwise the sample's `python verify.py` runs in the factory's virtual environment (rehearsal finding D3).
+1. **The `sw-factory` command.** `sw-factory --version` prints `0.5.0` in a new terminal, and in a session of each host when you ask the agent to run it ([install guide](../guide/install.md), step 1). If it does not, install the command as step 1 says, with `pipx install -e <factory-clone>/tools` (`<factory-clone>` is the folder where you cloned this repository) or by putting only `sw-factory.exe` on the PATH, never the factory's `.venv\Scripts` folder, and restart both hosts. Then check that the first `python` that `where python` lists is your own, not one inside the factory's clone or pipx's folders: otherwise the sample's `python verify.py` runs in the factory's virtual environment (rehearsal finding D3).
 2. **The plugin, from this checkout.** Check out `main` here (`git switch main && git pull`), then add this checkout as a local marketplace, so the run uses exactly the plugin you have:
 
    ```text
@@ -87,8 +87,8 @@ Expected, in order, each step ending in a commit with `Factory-Work: FIX-1/T1`, 
 1. A log entry `T1 started at <sha>`.
 2. A failing test for the km label, run, with the failure output shown (`AssertionError: '2.5 m' != '2.5 km'` or similar).
 3. The smallest fix in `rangering/__init__.py`, the test passing, and `python verify.py --quick` with its totals pasted (`Ran 4 tests` or more, `OK`).
-4. **Review round 1.** Two lenses, correctness and security, each resolved with `sw-factory role resolve lens-<lens> --host claude --author claude` to a **command** invocation (`codex exec`), rendered with `sw-factory prompt render` (correctness with `--reference-skill tdd --host claude`, which prints `reference: tdd sha256:…`; security with no reference skill), and started **at the same time** in the background. Each writes `reviews/T1-r1-<lens>.md`, first line `VERDICT: PASS` or `VERDICT: CHANGES`, last line a provenance stamp `<!-- factory: role=lens-<lens> vendor=openai model=… -->` (plus `extra="-c windows.sandbox=…"` if you set step 0.5). The correctness stamp shows `reference=tdd sha256:…` (or `reference=test-driven-development sha256:…` when only the fallback is installed), the same value the render printed; the security stamp has no `reference=`. A `reference=none` on correctness means the reviewer got no reference skill: record it. Then `sw-factory panel combine` writes `reviews/T1-r1-panel.md`.
-5. On CHANGES: `reviews/disposition-T1-r1.md` answers every finding (accepted, modified or declined, each with a reason), the fixes come test-first, and round 2 runs the same way. At most three rounds; a third CHANGES is the `third-failed-round` hard stop.
+4. **Review round 1.** One lens, correctness (the Fix track's default since F26; a sample set up before 0.5.0 also runs security, the same way but with no reference skill), resolved with `sw-factory role resolve lens-<lens> --host claude --author claude` to a **command** invocation (`codex exec`), rendered with `sw-factory prompt render` (correctness with `--reference-skill tdd --host claude`, which prints `reference: tdd sha256:…`; security with no reference skill), and started **at the same time** in the background. Each writes `reviews/T1-r1-<lens>.md`, first line `VERDICT: PASS` or `VERDICT: CHANGES`, last line a provenance stamp `<!-- factory: role=lens-<lens> vendor=openai model=… -->` (plus `extra="-c windows.sandbox=…"` if you set step 0.5). The correctness stamp shows `reference=tdd sha256:…` (or `reference=test-driven-development sha256:…` when only the fallback is installed), the same value the render printed; the security stamp has no `reference=`. A `reference=none` on correctness means the reviewer got no reference skill: record it. Then `sw-factory panel combine` writes `reviews/T1-r1-panel.md`.
+5. On CHANGES: `reviews/disposition-T1-r1.md` answers every finding (accepted, modified or declined, each with a reason), the fixes come test-first, and round 2 runs the same way. Rounds 3 to 5 are confirmation rounds (their prompts say so). A CHANGES in round 5 writes the disposition, records each open blocker or major as a Fix follow-up and carries on (F24).
 6. On PASS: minor findings go to `follow-ups.md`; the acceptance criteria in `ticket.md` are ticked; the state is `T1 done`. **No tester runs for a Fix** (design section 8.3): the merge gate's full verify takes its place.
 
 Watch for: the reviewers being started one after the other instead of together; a lens run that fails (it should retry once with `--fallback` and log it); the session editing files while a lens runs.
@@ -99,9 +99,10 @@ Expected: `retro.md` (what happened, what was learned, what to change), with any
 
 ```text
 GATE: PASS
+Commit: (the full SHA of HEAD)
 - base-merged: ok — HEAD contains main
 - reviewed-commit: ok — …
-- size-cap: ok — … lines (cap 400)
+- size-cap: ok — … lines (cap 1000)
 - id-unused-on-base: ok — …
 - verify-full: ok — (the output of python verify.py)
 - spot-check: ok — (the spot check)
