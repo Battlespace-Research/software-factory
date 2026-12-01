@@ -1266,7 +1266,7 @@ def test_gate_beside_cites_an_earlier_run_from_the_records_home(beside_project):
     assert relative in check(report, "verify-full").detail
 
 
-def test_gate_beside_a_cited_report_must_show_a_pass_on_the_reviewed_commits(beside_project):
+def test_gate_beside_a_cited_report_must_show_a_pass_on_the_cited_commits(beside_project):
     reviewed = reviewed_value(beside_project)
     report_file = beside_project.item.path / "tester.md"
     report_file.write_text("RESULT: PASS\nthe change was tested on abcdef123456\n", encoding="utf-8")
@@ -1276,7 +1276,7 @@ def test_gate_beside_a_cited_report_must_show_a_pass_on_the_reviewed_commits(bes
 
 
 def test_gate_beside_citing_a_missing_report_fails(beside_project):
-    report = gate_beside(beside_project, verified=("nope.md", "abc"))
+    report = gate_beside(beside_project, verified=("nope.md", reviewed_value(beside_project)))
     assert not check(report, "verify-full").ok and "nope.md" in check(report, "verify-full").detail
 
 
@@ -1399,3 +1399,103 @@ def test_gate_beside_a_base_merge_that_rewrote_an_item_file_fails(beside_project
     merge_base_into(beside_project.radio, "-X", "theirs")
     result = check(gate_beside(beside_project, reviewed=reviewed), "reviewed-commit plugins/radio")
     assert not result.ok and "feature.txt" in result.detail
+
+
+# --------------------------------------------------------------------------- a cited full run covers each target's HEAD
+
+def cite(project, text: str, name: str = "tester.md") -> str:
+    """Write a report in the item's folder of the records home; return its path from the records home."""
+    report = project.item.path / name
+    report.write_text(text, encoding="utf-8", newline="\n")
+    return report.relative_to(project.records).as_posix()
+
+
+def test_gate_beside_a_cited_run_does_not_cover_a_base_merge_made_since(beside_project):
+    """The run passed on the reviewed commits; a base merge since brought in code. The review still holds (F21), but
+    the merged result was never verified, so the run cannot be cited."""
+    reviewed = reviewed_value(beside_project)
+    report_path = cite(beside_project, f"RESULT: PASS\ntested {reviewed}\n")
+    advance_base(beside_project.radio, "src/tuner.py", "print('tuned')\n")
+    merge_base_into(beside_project.radio)
+    report = gate_beside(beside_project, reviewed=reviewed, verified=(report_path, reviewed))
+    assert check(report, "reviewed-commit plugins/radio").ok
+    result = check(report, "verify-full")
+    assert not result.ok and not report.ok
+    assert "plugins/radio" in result.detail and "src/tuner.py" in result.detail
+    assert "run the full verify" in result.detail
+
+
+def test_gate_beside_a_cited_run_holds_when_only_a_document_changed_since(beside_project):
+    tested = reviewed_value(beside_project)
+    radio_tested = head(beside_project.radio)
+    report_path = cite(beside_project, f"RESULT: PASS\ntested {tested}\n")
+    commit_file(beside_project.radio, "docs/tuning.md", "how to tune\n", message="Describe tuning")
+    cfg = dataclasses.replace(beside_project.cfg, verify_full=py("import sys; sys.exit(3)"))  # it must not run
+    reviewed = reviewed_value(beside_project)  # the document change went through the panel
+    report = gate_beside(beside_project, cfg=cfg, reviewed=reviewed, verified=(report_path, tested))
+    assert report.ok, [(c.name, c.detail) for c in report.checks if not c.ok]
+    detail = check(report, "verify-full").detail
+    assert detail.startswith(f"not run again: {report_path} shows it passed on ")
+    assert f"plugins/radio@{radio_tested}" in detail
+    assert ".: nothing changed since" in detail
+    assert "plugins/radio: only documents changed since: docs/tuning.md" in detail
+
+
+def test_gate_beside_a_cited_run_must_name_every_target_and_only_targets(beside_project):
+    reviewed = reviewed_value(beside_project)
+    report_path = cite(beside_project, f"RESULT: PASS\ntested {reviewed}\n")
+    one = f".@{head(beside_project.product)}"
+    short = check(gate_beside(beside_project, verified=(report_path, one)), "verify-full")
+    assert not short.ok and "no commit for plugins/radio" in short.detail
+    extra = f"{reviewed}, plugins/tv@{head(beside_project.radio)}"
+    named = check(gate_beside(beside_project, verified=(report_path, extra)), "verify-full")
+    assert not named.ok and "plugins/tv" in named.detail and "not a target" in named.detail
+
+
+def test_gate_beside_a_cited_commit_must_be_an_ancestor_of_the_targets_head(beside_project):
+    radio = beside_project.radio
+    run_git(radio, "switch", "-q", "-c", "side")
+    commit_file(radio, "side.py", "side\n", message="A side change")
+    cited = f".@{head(beside_project.product)}, plugins/radio@{head(radio)}"
+    run_git(radio, "switch", "-q", "sw-factory/FEA-1-demo")
+    report_path = cite(beside_project, f"RESULT: PASS\ntested {cited}\n")
+    result = check(gate_beside(beside_project, verified=(report_path, cited)), "verify-full")
+    assert not result.ok and "not an ancestor of HEAD in plugins/radio" in result.detail
+
+
+def test_gate_beside_a_cited_commit_must_be_a_commit_in_its_target(beside_project):
+    cited = f".@{head(beside_project.product)}, plugins/radio@{'0' * 40}"
+    report_path = cite(beside_project, f"RESULT: PASS\ntested {cited}\n")
+    result = check(gate_beside(beside_project, verified=(report_path, cited)), "verify-full")
+    assert not result.ok and "is not a commit in plugins/radio" in result.detail
+
+
+def test_gate_beside_a_malformed_cited_value_is_an_error_like_a_malformed_reviewed_one(beside_project):
+    with pytest.raises(ValueError, match="<path>@<sha>"):
+        gate_beside(beside_project, verified=("tester.md", head(beside_project.product)))
+
+
+def test_cli_gate_beside_a_malformed_verified_at_exits_2_without_a_traceback(beside_project, monkeypatch, capsys):
+    monkeypatch.chdir(beside_project.records)
+    (beside_project.records / "sw-factory.yaml").write_text(
+        "project: demo\nlayout: beside\nproduct_root: ../../repo\napprovers: [owner]\n"
+        f"verify:\n  quick: q\n  full: {yaml_string(beside_project.cfg.verify_full)}\n",
+        encoding="utf-8",
+    )
+    code = cli.main([
+        "gate", "FEA-1", "--spot-check", SPOT, "--reviewed-commit", reviewed_value(beside_project),
+        "--verified-by", "tester.md", "--verified-at", head(beside_project.product),
+    ])
+    err = capsys.readouterr().err
+    assert code == 2 and "<path>@<sha>" in err and "Traceback" not in err
+    assert not (beside_project.item.path / "merge-gate.md").exists()
+
+
+def test_gate_beside_a_cited_gate_report_may_list_the_targets_in_another_order(beside_project):
+    product, radio = head(beside_project.product), head(beside_project.radio)
+    text = f"GATE: FAIL\nCommit: plugins/radio@{radio}, .@{product}\n- verify-full: ok — all green\n"
+    report_path = cite(beside_project, text, "merge-gate.md")
+    cfg = dataclasses.replace(beside_project.cfg, verify_full=py("import sys; sys.exit(3)"))  # it must not run
+    cited = f".@{product}, plugins/radio@{radio}"
+    result = check(gate_beside(beside_project, cfg=cfg, verified=(report_path, cited)), "verify-full")
+    assert result.ok, result.detail

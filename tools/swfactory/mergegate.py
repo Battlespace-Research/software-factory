@@ -399,11 +399,15 @@ def _id_unused(repo: Path, cfg: ProjectConfig, item: WorkItem, refs: list[_BaseR
     return False, f"{item.id} is already used by {taken}{suggestion}"
 
 
+def _report_lines(text: str) -> list[str]:
+    return text.replace("\r\n", "\n").removeprefix("\ufeff").split("\n")
+
+
 def _earlier_run_passed(text: str, sha: str) -> str | None:
     """Why the report ``text`` does not show a full verify run that passed on ``sha``, or None when it does: a
     tester's or demo report (``RESULT: PASS``) or a verify note (``VERIFY: PASS``) that names the commit, or a merge
     gate report (``GATE: ...``, ``Commit: <sha>``) whose verify-full check ran and passed."""
-    lines = text.replace("\r\n", "\n").removeprefix("\ufeff").split("\n")
+    lines = _report_lines(text)
     first = lines[0].strip() if lines else ""
     if first in ("RESULT: PASS", "VERIFY: PASS"):
         return None if sha[:12] in text else f"it does not name the commit {sha[:12]}"
@@ -602,27 +606,80 @@ def _target_size(repo: Path, cfg: ProjectConfig, base: str) -> tuple[bool, str]:
     return _under_cap(_changed_lines(numstat, cfg.generated), cfg.size_cap)
 
 
-def _cited_beside(records: Path, report: str, reviewed: dict[str, str]) -> tuple[bool, str]:
-    """The verify-full check when an earlier passing run is cited: the report (under the records home) shows a
-    full run that passed on these commits. Each target is checked to be at its commit, so nothing changed since."""
-    path = Path(report)
-    full = path if path.is_absolute() else records / path
+def _as_listed(lines: list[str], commits: dict[str, str]) -> dict[str, str]:
+    """``commits`` in the order the ``Commit:`` line of a gate report (``lines``) lists them, when it lists the same
+    targets at the same commits: an earlier gate may have read ``targets.yaml`` in another order. Otherwise
+    ``commits`` as they are."""
+    value = lines[1].strip().removeprefix("Commit: ") if len(lines) > 1 else ""
     try:
-        relative = full.resolve().relative_to(Path(records).resolve()).as_posix()
+        listed = parse_target_commits(value)
+    except ValueError:
+        return commits
+    return listed if listed == commits else commits
+
+
+def _cited_beside(
+    paths: ProjectPaths, states: list[TargetState], report: str, cited: dict[str, str]
+) -> tuple[bool, str]:
+    """The verify-full check when an earlier passing run is cited (F27, per target): the report (under the records
+    home) shows a full run that passed on ``cited``, the commit it tested in every target, and in each target that
+    commit is an ancestor of HEAD and only documents changed since, so running it again would show nothing new."""
+    path = Path(report)
+    full = path if path.is_absolute() else paths.records / path
+    try:
+        relative = full.resolve().relative_to(Path(paths.records).resolve()).as_posix()
     except ValueError:
         return False, f"the cited report {report} is not in the records home"
     try:
         text = full.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as err:
         return False, f"cannot read the cited report {report}: {err}"
-    if text.startswith("GATE: "):
-        reasons = [_earlier_run_passed(text, format_target_commits(reviewed))]
-    else:  # a tester's or verify note names each commit
-        reasons = [_earlier_run_passed(text, sha) for sha in reviewed.values()]
+    names = [state.path for state in states]
+    problems = [f"the cited commits name no commit for {name}" for name in names if name not in cited]
+    problems += [
+        f"the cited commits name {name}, which is not a target of the item" for name in cited if name not in names
+    ]
+    commits: dict[str, str] = {}
+    for state in states:
+        sha = cited.get(state.path)
+        if sha is None:
+            continue
+        if not sha.startswith("-"):  # git would read it as an option
+            with contextlib.suppress(GitError):
+                commits[state.path] = run_git(
+                    target_folder(paths, state.path), "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"
+                )
+        if state.path not in commits:
+            problems.append(f"the cited commit {sha} is not a commit in {state.path}")
+    if problems:
+        return False, "; ".join(problems)
+    tested = format_target_commits(commits)
+    lines = _report_lines(text)
+    if lines[0].strip().startswith("GATE: "):
+        reasons = [_earlier_run_passed(text, format_target_commits(_as_listed(lines, commits)))]
+    else:  # a tester's or demo report, or a verify note, names each commit
+        reasons = [_earlier_run_passed(text, sha) for sha in commits.values()]
     why = next((reason for reason in reasons if reason), None)
     if why:
-        return False, f"the cited report {relative} does not show a passing full run on the reviewed commits: {why}"
-    return True, f"not run again: {relative} shows it passed on {format_target_commits(reviewed)}"
+        return False, f"the cited report {relative} does not show a passing full run on {tested}: {why}"
+    since = []
+    for state in states:
+        repo = target_folder(paths, state.path)
+        commit = commits[state.path]
+        if int(run_git(repo, "rev-list", "--count", f"HEAD..{commit}")) != 0:
+            problems.append(f"the cited commit {commit[:12]} is not an ancestor of HEAD in {state.path}")
+            continue
+        changed = sorted(_changed_files(repo, commit, "HEAD"))
+        code = [name for name in changed if not is_document(name)]
+        if code:
+            problems.append(f"not only documents changed in {state.path} since {commit[:12]}: {_name_paths(code)}")
+        elif changed:
+            since.append(f"{state.path}: only documents changed since: {_name_paths(changed)}")
+        else:
+            since.append(f"{state.path}: nothing changed since")
+    if problems:
+        return False, f"{'; '.join(problems)}; run the full verify instead"
+    return True, f"not run again: {relative} shows it passed on {tested}; {'; '.join(since)}"
 
 
 def _verify_targets(
@@ -663,8 +720,11 @@ def run_gate_beside(
     """The gate for an item whose code is in the product's own repos (``targets.yaml``): the base, reviewed-commit
     and size checks run once per target (named ``<check> <path>``), the full verify once per distinct command, and
     ids are the records home's business. ``reviewed`` is the panel's ``<path>@<sha>, ...`` value; a value that is
-    not that raises ``ValueError``. ``verified`` cites an earlier run: a report under the records home."""
+    not that raises ``ValueError``. ``verified`` is ``(report, commits)``: an earlier full run, recorded in a report
+    under the records home, that passed on ``commits``, a ``<path>@<sha>, ...`` value too (the same ``ValueError``
+    otherwise), which the gate checks and cites instead of running the command again (F27, per target)."""
     wanted = parse_target_commits(reviewed)
+    cited = parse_target_commits(verified[1]) if verified is not None else {}
     states = read_targets(item.path)
     checks: list[GateCheck] = []
     if not states:
@@ -691,8 +751,7 @@ def run_gate_beside(
     checks.append(_run_check("records-clean", lambda: _records_clean(paths.records)))
     checks.append(_run_check("id-unused-on-base", lambda: _id_unused_in_records(item)))
     if states and verified is not None:
-        cited = {state.path: wanted[state.path] for state in states if state.path in wanted}
-        checks.append(_run_check("verify-full", lambda: _cited_beside(paths.records, verified[0], cited)))
+        checks.append(_run_check("verify-full", lambda: _cited_beside(paths, states, verified[0], cited)))
     elif states:
         checks.extend(_verify_targets(paths, cfg, [state.path for state in states], run_verify, builds_approved))
     checks.append(_run_check("spot-check", lambda: _spot_check(spot_check)))

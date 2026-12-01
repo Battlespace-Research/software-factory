@@ -975,7 +975,12 @@ def build_parser() -> argparse.ArgumentParser:
         "or a merge-gate.md): with --verified-at, the gate checks it and cites it instead of running the command "
         "again, when only documents changed since",
     )
-    gate.add_argument("--verified-at", metavar="SHA", help="the commit the run cited by --verified-by tested")
+    gate.add_argument(
+        "--verified-at",
+        metavar="SHA",
+        help="the commit the run cited by --verified-by tested; in the beside layout, <path>@<sha>, ... naming every "
+        "target",
+    )
     gate.add_argument(
         "--builds-approved",
         action="store_true",
