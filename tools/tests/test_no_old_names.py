@@ -44,7 +44,7 @@ SCANNED_FILES = (
 )
 BINARY_SUFFIXES = (".png", ".pyc")
 
-_CLI_COMMANDS = "config|role|panel|work|approve|gate|setup|skills|prompt|--version"
+_CLI_COMMANDS = "config|role|panel|work|approve|gate|setup|skills|prompt|target|--version"
 OLD_NAMES = {
     "the old project file factory.yaml": r"(?<![\w-])factory\.yaml",
     "the old project folder or branch prefix factory/": r"(?<![\w.-])factory/",

@@ -33,6 +33,7 @@ from swfactory.config import (
     load_project_config,
     load_role_table,
     load_skills_registry,
+    normalize_target_path,
 )
 from swfactory.gitutil import GitError
 from swfactory.mergegate import run_gate, write_gate_report
@@ -60,11 +61,19 @@ from swfactory.reference import NONE, ReferenceError, none_section, reference_ma
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
 from swfactory.setup import SetupAnswers, SetupError, setup_project
+from swfactory.targets import (
+    check_target,
+    finish_target,
+    read_targets,
+    start_target,
+    target_diff,
+    target_heads,
+)
 from swfactory.locate import ProjectPaths, find_project
 from swfactory.tracks import TRACK_PREFIX, find_project_root, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
-COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt"}
+COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target"}
 
 # Exit codes of ``sw-factory role run`` besides 0 (done) and 1 (the run failed; retry with --fallback).
 EXIT_USAGE = 2
@@ -328,6 +337,71 @@ def _cmd_work_set_status(args: argparse.Namespace) -> int:
     except (ValueError, OSError) as err:
         return _print_problems([str(err)])
     _print_status(item, status)
+    return 0
+
+
+def _target_item(args: argparse.Namespace) -> tuple[ProjectPaths, WorkItem]:
+    paths = project_from_option(args.project)
+    return paths, find_work_item(paths.records, args.id)
+
+
+def _cmd_target_help(args: argparse.Namespace) -> int:
+    args.target_parser.print_help()
+    return EXIT_USAGE
+
+
+def _cmd_target_start(args: argparse.Namespace) -> int:
+    try:
+        paths, item = _target_item(args)
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        state = start_target(paths, cfg, item, args.path, args.allow_dirty)
+    except ConfigError as err:
+        return _print_problems(err.problems)
+    except (ValueError, OSError, GitError) as err:
+        return _print_problems([str(err)])
+    print(json.dumps(asdict(state), indent=2))
+    return 0
+
+
+def _cmd_target_check(args: argparse.Namespace) -> int:
+    try:
+        paths, item = _target_item(args)
+        wanted = [normalize_target_path(args.path)] if args.path else [s.path for s in read_targets(item.path)]
+        results = [check_target(paths, item, path, args.fix) for path in wanted]
+    except (ValueError, OSError, GitError) as err:
+        return _print_problems([str(err)])
+    print(json.dumps({"id": item.id, "targets": [asdict(r) for r in results]}, indent=2))
+    return 0 if all(r.ok for r in results) else 1
+
+
+def _cmd_target_finish(args: argparse.Namespace) -> int:
+    try:
+        paths, item = _target_item(args)
+        on = finish_target(paths, item, args.path, args.delete_branch)
+    except (ValueError, OSError, GitError) as err:
+        return _print_problems([str(err)])
+    print(json.dumps({"id": item.id, "path": normalize_target_path(args.path), "on": on}, indent=2))
+    return 0
+
+
+def _cmd_target_diff(args: argparse.Namespace) -> int:
+    try:
+        paths, item = _target_item(args)
+        text = target_diff(paths, item)
+    except (ValueError, OSError, GitError) as err:
+        return _print_problems([str(err)])
+    _print_text(text)
+    return 0
+
+
+def _cmd_target_list(args: argparse.Namespace) -> int:
+    try:
+        paths, item = _target_item(args)
+        heads = target_heads(paths, item)
+        entries = [{**asdict(s), "head": heads[s.path]} for s in read_targets(item.path)]
+    except (ValueError, OSError, GitError) as err:
+        return _print_problems([str(err)])
+    print(json.dumps({"id": item.id, "targets": entries}, indent=2))
     return 0
 
 
@@ -763,6 +837,42 @@ def build_parser() -> argparse.ArgumentParser:
             metavar="PATH",
             help="a project folder or sw-factory.yaml (default: the project around the current folder)",
         )
+    target = commands.add_parser(
+        "target",
+        help="switch a work item's product repos to its branch in place, check them, finish them and list changes "
+        "(never commits, pushes, stashes or discards in a target)",
+    )
+    target.set_defaults(handler=_cmd_target_help, target_parser=target)
+    target_commands = target.add_subparsers(dest="target_command", metavar="<subcommand>")
+    t_start = target_commands.add_parser(
+        "start", help="switch the target to the item's branch (cut from its base when new) and record it; prints JSON"
+    )
+    t_check = target_commands.add_parser(
+        "check",
+        help="check each target is on the item's branch; prints JSON (exit 0 when all are, else 1)",
+    )
+    t_finish = target_commands.add_parser("finish", help="switch the target back to its base branch; prints JSON")
+    t_diff = target_commands.add_parser("diff", help="print each target's diff from its starting commit to HEAD")
+    t_list = target_commands.add_parser("list", help="the item's targets and their HEAD commits, as JSON")
+    for sub in (t_start, t_check, t_finish, t_diff, t_list):
+        sub.add_argument("id", metavar="ID", help="the work id, such as FIX-3; its folder must be in the checked-out tree")
+        sub.add_argument(
+            "--project",
+            type=Path,
+            metavar="PATH",
+            help="a project folder or sw-factory.yaml (default: the project around the current folder)",
+        )
+    for sub in (t_start, t_finish):
+        sub.add_argument("path", metavar="PATH", help="the target's folder relative to the product root ('.' for the root repo)")
+    t_check.add_argument("path", nargs="?", metavar="PATH", help="one target (default: all of the item's targets)")
+    t_start.add_argument("--allow-dirty", action="store_true", help="carry tracked changes over to the item's branch")
+    t_check.add_argument("--fix", action="store_true", help="switch a target that left the branch back to it (never off another item's branch)")
+    t_finish.add_argument("--delete-branch", action="store_true", help="delete the item's local branch if it is merged")
+    t_start.set_defaults(handler=_cmd_target_start)
+    t_check.set_defaults(handler=_cmd_target_check)
+    t_finish.set_defaults(handler=_cmd_target_finish)
+    t_diff.set_defaults(handler=_cmd_target_diff)
+    t_list.set_defaults(handler=_cmd_target_list)
     approve = commands.add_parser(
         "approve",
         help="record the owner's approval of a work item's artifact from their chat message; prints the "
