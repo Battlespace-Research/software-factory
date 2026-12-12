@@ -146,13 +146,14 @@ class Session:
     revisions, approvals and pending work. A previous snapshot cannot be skipped on acquire.
     """
 
-    def __init__(self, records: Path, item: str):
+    def __init__(self, records: Path, item: str, *, check_lead=None):
         track_for_id(item)
         if not re.fullmatch(r"[A-Z]+-[0-9]+[a-z]?", item):
             raise ValueError("use a canonical item ID")
         common = run_git(records, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.path = Path(common) / "sw-factory" / "sessions" / f"{item}.json"
         self.item = item
+        self.check_lead = check_lead
 
     def _read(self):
         try:
@@ -209,14 +210,19 @@ class Session:
                         raise Refused("handoff changed, check " + ", ".join(changed) + " before continuing")
                     last["accepted"] = dict(host=host, session=session, changed=changed, note=note,
                                             at=datetime.now(timezone.utc).isoformat(), snapshot=current)
+            observed = self.check_lead(host, session) if self.check_lead else None
             run = uuid.uuid4().hex
             state["owner"] = dict(host=host, session=session, run=run)
+            if observed and observed["status"] != "off":
+                state["owner"]["evidence"] = observed
             return self._reply(state, "acquire", run=run)
 
     def _identity(self, state):
         session = os.getenv("SW_FACTORY_SESSION")
         run = os.getenv("SW_FACTORY_RUN")
         owner = state["owner"]
+        if owner and self.check_lead:
+            self.check_lead(owner["host"], owner["session"])
         if owner and session == owner["session"] and run == owner["run"]:
             return "lead", owner
         worker = state["workers"].get(session)
@@ -261,10 +267,16 @@ class Session:
             return self._transfer(state, "recover", note, snapshot)
 
     @contextmanager
-    def mutation(self):
+    def mutation(self, *, native=None):
         """Check and execute one short mutation in a single critical section."""
         with _lock(self.path):
-            yield self._require_lead(self._read())
+            state = self._read()
+            owner = self._require_lead(state)
+            if native:
+                active = state["jobs"].get(native)
+                if not active or active["kind"] != "native" or active["run"] != owner["run"]:
+                    raise Refused("session begin is required for this native assignment")
+            yield owner
 
     def register(self, worker, assignment, resolve):
         if not _text(worker) or not _text(assignment):
@@ -351,4 +363,16 @@ class _Job:
             if (state["jobs"].get(self.key) != self.record or actor["run"] != self.record["run"]
                     or not _matches(self.record, _binding(self.resolve, self.key))):
                 raise Refused("stale job, identity or assignment changed")
-            yield
+            yield actor
+
+
+def record_lock(work: Path, path: Path):
+    """A process exit releases the OS lock. Keep the inode stable across attempts."""
+    if work.parent.name == "work" and work.parent.parent.name == "sw-factory":
+        records = work.parents[2]
+        if (records / ".git").exists():
+            common = run_git(records, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            key = hashlib.sha256(str(path.resolve()).encode()).hexdigest()
+            path = Path(common) / "sw-factory" / "slots" / key
+    return _lock(path)
+

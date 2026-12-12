@@ -268,3 +268,14 @@ Version 0.2.0 renamed the factory (decision F16 in `docs/decisions.md`): the com
 | `sw-factory role run` stops with `FACTORY_CODEX_ARGS: '…' is not allowed` (or `FACTORY_CODEX_ARGS: the -c override of '…' is not allowed`) | The variable may carry `-c key=value` settings and other options, but none that would replace what the factory sets for each run: `-s`/`--sandbox`, `-a`/`--ask-for-approval`, `--full-auto`, `--approve-for-me`, `--dangerously-bypass…`, `--yolo`, `--add-dir`, `-o`/`--output-last-message`, `--output-schema`, `-C`/`--cd`. The same goes for a `-c`/`--config` setting of the keys `sandbox_mode`, `approval_policy`, `sandbox_workspace_write…` (such as `writable_roots` or `network_access`), `sandbox_permissions` or `shell_environment_policy…`, in any spelling (`-c k=v`, `-c=k=v`, `-ck=v`, `--config k=v`, `--config=k=v`; case, spaces and quotes do not matter). Other keys, such as `windows.sandbox`, are fine. Take the refused one out of the variable. A project that needs such an option can turn the check off with `review.sandbox_check: false` in its `sw-factory.yaml`; each review then says `sandbox-check=off` in its stamp. |
 | `sw-factory skills check` misses a skill you know is installed in an unusual folder | Set `FACTORY_SKILL_PATHS` to that folder (several folders are separated by `;` on Windows and `:` elsewhere). This only widens the check; it does not change what the host loads. |
 | You want the command to use another clone of the factory | Set `FACTORY_HOME` to that clone's folder. |
+
+### Optional execution evidence
+
+No additional installation is needed for the existing Claude and Codex commands.
+Leave verification off for compatibility or select `report` under `orchestration`
+to see available provider observations. Run
+`sw-factory role preview --host openai --author openai --track feature --round 1`
+from the project to inspect the gaps. Today's CLI responses do not prove effort.
+The `required` setting will stop dispatch. Use the [reference](reference.md#checking-model-and-effort)
+for the host environment and the native-review procedure.
+

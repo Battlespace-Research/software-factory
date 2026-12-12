@@ -89,7 +89,7 @@ github_mirror: false
 
 # Optional team profiles. Omit this entire section to retain the original workflow.
 # Code panels support peers with or without ownership.
-# Approvals and gates require the matching saved panel. Keep verification off.
+# Approvals and gates require the matching saved panel. Use report to show evidence gaps.
 # To coordinate handoffs on this machine, enable ownership and use session commands.
 # Replace the sample bindings with ones available in your installation.
 # orchestration:

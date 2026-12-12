@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from contextlib import nullcontext
 import re
 import tempfile
 from pathlib import Path
 
 from swfactory.assignments import code_identity, latest, current_policy, same_revision
-from swfactory import roster
+from swfactory import roster, evidence
 from swfactory.mergegate import GATE_FILE
 from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
@@ -73,7 +74,10 @@ def command(args):
     if not (cfg.orchestration or {}).get("ownership"):
         raise ValueError("enable orchestration.ownership for session commands")
     item = find_work_item(paths.records, args.id)
-    session = Session(paths.records, item.id)
+    if args.action in ("status", "recover", "release", "end", "unregister"):
+        session = Session(paths.records, item.id)
+    else:
+        session = checked_session(paths, item)
 
     def snapshot():
         try:
@@ -150,9 +154,13 @@ def assignment(paths, item, key):
         raise Refused("artifact has changed since this assignment was frozen")
     path = roster.report_path(work, row, role, reviewer)
     output = _destination(work, path.name)
-    attempts = work / "assignments" / artifact / f"r{number}" / f"{role}--{reviewer}"
-    return dict(output=str(output), role=role, reviewer=choices[0], frozen=row, revision=revision,
-                attempt={p.name: _sha(p) for p in attempts.glob("attempt-*.json")})
+    binding = dict(output=str(output), role=role, reviewer=choices[0], frozen=row, revision=revision)
+    # Report mode checks the active token and sequential record separately at
+    # finish. The invocation itself adds its start record after registration.
+    if row["policy"]["verification"] == "off":
+        attempts = work / "assignments" / artifact / f"r{number}" / f"{role}--{reviewer}"
+        binding["attempt"] = {p.name: _sha(p) for p in attempts.glob("attempt-*.json")}
+    return binding
 
 
 def _resolved(binding, args):
@@ -207,19 +215,34 @@ def role_run(args, paths, item, session, handler):
         return binding["frozen"]
 
     with session.job(key, resolve, worker_ok=True, output=output) if session else nullcontext() as job:
-        with job.publish() if job else nullcontext():
+        with job.publish() if job else nullcontext() as actor:
             row = check()
             validate_request(args, item.path, row, roster.due(item.path, row)[0])
             token = roster.begin_attempt(item.path, row, args.role, args.reviewer)
+            args.capture_evidence = row["policy"]["verification"] == "report"
+            if args.capture_evidence:
+                ctx = command_context(row, args, output, token, actor)
+                evidence.start(item.path, ctx)
         with tempfile.TemporaryDirectory(prefix="sw-factory-") as stage:
             args.out = Path(stage) / output.name
             code = handler(args)
-            if code:
-                return code
-            with job.publish() if job else nullcontext():
+            with job.publish() if job else nullcontext() as actor:
+                if not job:
+                    check_unowned(load_project_config(paths.records / PROJECT_CONFIG), args)
                 if check() != row:
                     raise Refused("superseded assignment")
-                roster.finish_attempt(item.path, row, args.role, args.reviewer, token, args.out.read_bytes())
+                output_bytes = None if code else args.out.read_bytes()
+                if args.capture_evidence:
+                    ctx = command_context(row, args, output, token, actor)
+                    saved = evidence.finish(item.path, ctx, observation=getattr(args, "observation", None),
+                                             output=output_bytes, success=code == 0)
+                    if not code and not saved["allowed"]:
+                        raise Refused("worker evidence does not match the frozen assignment")
+                if code:
+                    return code
+                roster.finish_attempt(item.path, row, args.role, args.reviewer, token, output_bytes)
+    if args.capture_evidence:
+        print(f"Execution evidence {saved['status']} ({saved['source']})")
     print(f"wrote {output}")
     return 0
 
@@ -255,3 +278,73 @@ def observer_output(args):
         cfg = load_project_config(paths.records / PROJECT_CONFIG)
         if cfg.orchestration is not None:
             raise Refused("render observer prompts to an external staging folder")
+
+
+def checked_session(paths, item):
+    def check(host, session):
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        if not (cfg.orchestration or {}).get("ownership"):
+            raise Refused("ownership changed during the operation")
+        try:
+            return evidence.check_lead(cfg, host, session)
+        except ValueError as err:
+            raise Refused(str(err)) from err
+
+    return Session(paths.records, item.id, check_lead=check)
+
+
+def check_unowned(cfg, args):
+    if (cfg.orchestration or {}).get("verification", "off") == "off":
+        return
+    host = os.getenv("SW_FACTORY_HOST") or getattr(args, "host", "")
+    session = os.getenv("SW_FACTORY_SESSION")
+    if host not in ("codex", "claude", "openai") or not session:
+        raise Refused("lead evidence requires SW_FACTORY_HOST and SW_FACTORY_SESSION")
+    try:
+        return evidence.check_lead(cfg, host, session)
+    except ValueError as err:
+        raise Refused(str(err)) from err
+
+
+def command_context(row, args, output, token, actor):
+    actor = actor or {"session": os.getenv("SW_FACTORY_SESSION")}
+    return evidence.context(row, args.role, args.reviewer, token, output,
+                            session=actor["session"], run=actor.get("run"),
+                            grant=actor if "assignment" in actor else None, fallback=args.fallback)
+
+
+def native_evidence(args, paths=None, item=None, lead=None):
+    if not item:
+        raise ValueError("evidence requires an opted-in project")
+    binding = assignment(paths, item, args.assignment)
+    row = binding["frozen"]
+    if row["policy"]["verification"] != "report":
+        raise Refused("host evidence requires report mode")
+    work, output = item.path, Path(binding["output"])
+    role, name = binding["role"], binding["reviewer"]["id"]
+    meta = json.loads(args.metadata.read_text(encoding="utf-8-sig")) if args.metadata else None
+    evidence.host_observation(args.session, meta)
+    receipt = roster._receipt(work, row, role, name)
+    if args.phase == "start":
+        if receipt.exists() and "output" not in json.loads(receipt.read_bytes()):
+            folder = work / "assignments" / row["artifact"] / f"r{row['round']}" / f"{role}--{name}"
+            _, previous = evidence._last(folder)
+            if previous and previous["status"] == "open" and previous["run"] == (lead or {}).get("run"):
+                raise Refused("a host attempt is already open")
+        token = roster.begin_attempt(work, row, role, name)
+    else:
+        prior = json.loads(receipt.read_bytes())
+        if not isinstance(prior, dict) or not prior.get("attempt") or "output" in prior:
+            raise Refused("no current host attempt")
+        token = prior["attempt"]
+    ctx = evidence.context(row, role, name, token, output, session=args.session, run=(lead or {}).get("run"))
+    if args.phase == "start":
+        record = evidence.start(work, ctx, meta)
+    else:
+        data = output.read_bytes()
+        record = evidence.finish(work, ctx, metadata=meta, output=data)
+        if not record["allowed"]:
+            raise Refused("host evidence conflicts with the assignment")
+        roster.finish_attempt(work, row, role, name, token, data)
+    print(json.dumps(record, indent=2))
+    return 0

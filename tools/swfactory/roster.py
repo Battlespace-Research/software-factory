@@ -57,18 +57,8 @@ def _slot(work, row, role, reviewer):
     path = report_path(work, row, role, reviewer)
     receipt = _receipt(work, row, role, reviewer)
     receipt.parent.mkdir(parents=True, exist_ok=True)
-    from swfactory.gitutil import run_git
-    from swfactory.sessions import _lock
-
-    # A process exit releases the OS lock. Keep the inode stable across attempts.
-    lock = receipt
-    if work.parent.name == "work" and work.parent.parent.name == "sw-factory":
-        records = work.parents[2]
-        if (records / ".git").exists():
-            common = run_git(records, "rev-parse", "--path-format=absolute", "--git-common-dir")
-            key = hashlib.sha256(str(receipt.resolve()).encode()).hexdigest()
-            lock = Path(common) / "sw-factory" / "slots" / key
-    with _lock(lock):
+    from swfactory.sessions import record_lock
+    with record_lock(work, receipt):
         run, _ = due(work, row)
         if reviewer not in [m["id"] for m in run.get(role, [])]:
             raise ValueError(f"{role}/{reviewer} is not due")
@@ -148,7 +138,9 @@ def _credit(work, row, role, name, nit_cap):
     if receipt != binding:
         raise ValueError("stale report or incorrect assignment")
     if row["policy"].get("verification") in ("report", "required"):
-        raise ValueError("verification must be off until execution evidence is available")
+        from swfactory.evidence import accepted
+        if not accepted(work, row, role, name, receipt["attempt"], path):
+            raise ValueError("missing or rejected attempt evidence")
     return read_review_file(path, role.removeprefix("lens-"), nit_cap), binding
 
 

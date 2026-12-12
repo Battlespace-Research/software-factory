@@ -272,6 +272,7 @@ def preview(cfg, rules, host: str, author: str, track: str, number: int) -> dict
         raise ValueError("enable orchestration and supply a positive round")
     policy = team(cfg, host, author)
     mode = policy["verification"]
+    from swfactory.evidence import preview as capability
     assignments = {}
     for name in policy["roles"]:
         condition = "always"
@@ -286,15 +287,11 @@ def preview(cfg, rules, host: str, author: str, track: str, number: int) -> dict
         for peer in members(policy, name):
             first = peer["rounds"] == "first" and number > 1
             main = policy["roles"][name]["resolved"]["run_as"] == "main"
-            sources, gaps = [], ["model", "effort"]
-            if peer["provider"] == "claude" and host != "claude" and not main:
-                sources, gaps = ["modelUsage (single model only)"], ["effort"]
-            elif peer["provider"] == "openai":
-                sources = ["host-reported (unverified)" if main else "thread_id (correlation only)"]
+            command = not main and not (peer["provider"] == host == "claude")
+            available = capability(mode, peer["provider"], command=command)
             reviewers.append(dict(peer, applicability="only if unresolved" if first and condition != "off" else condition,
                                   required=[] if mode == "off" else ["model", "effort"],
-                                  sources=sources, gaps=gaps,
-                                  evidence_ready=mode != "required"))
+                                  **available))
         assignments[name] = reviewers
     return dict(host=host, author=author, track=track, round=number, verification=mode,
                 lead=policy["roles"]["author"]["resolved"], roles=assignments,

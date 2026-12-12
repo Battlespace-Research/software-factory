@@ -42,7 +42,7 @@ tracks:
     monkeypatch.setattr(session_cli, "code_identity", lambda *args, **kwargs: cli._reviewed_commit(work))
     calls = []
 
-    def invoke(artifact="T1", reviewer="primary", vote="PASS"):
+    def invoke(artifact="T1", reviewer="primary", vote="PASS", *, observation=None, fail=False):
         role = "lens-correctness" if artifact == "T1" else "doc-reviewer-b"
         label = role.removeprefix("lens-")
         suffix = "" if reviewer == "primary" else f"--{reviewer}"
@@ -52,7 +52,8 @@ tracks:
             assert not stage.is_relative_to(work)
             calls.append(resolved.model)
             stage.write_text(f"VERDICT: {vote}")
-            return SimpleNamespace(ok=True, out_path=stage)
+            return SimpleNamespace(ok=not fail, out_path=stage, observation=observation, stderr_tail="failed",
+                                   suggest_fallback=False)
 
         monkeypatch.setattr(cli, "run_invocation", fake)
         revision = ["--revision", "1"] if artifact != "T1" else []
@@ -85,13 +86,15 @@ def test_primary_pass_cannot_hide_peer_changes(review, capsys):
     assert cli.main(combine + ["--commit", "b" * 40]) == 2
 
 
-def test_automatic_freeze_and_changed_policy(review):
+def test_automatic_freeze_and_changed_policy(review, monkeypatch):
     work, invoke, calls = review
     assert invoke() == 0
     cfg = work.parents[2] / "sw-factory.yaml"
     cfg.write_text(cfg.read_text().replace("extra-reviewer", "updated-reviewer"))
     assert invoke("T1", "second") == 0
     assert calls[-1] == "extra-reviewer"
+    monkeypatch.setenv("SW_FACTORY_SESSION", "lead")
+    monkeypatch.setenv("SW_FACTORY_HOST", "codex")
     assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == 0
     cfg.write_text(cfg.read_text().replace("orchestration:\n", "orchestration:\n  verification: report\n"))
     assert invoke("T1", "second") != 0
@@ -201,6 +204,64 @@ def test_reviewed_commit_override_cannot_skip_peer(review, monkeypatch, layout):
     assert cli.main(override) == 1 and len(starts) == 2
 
 
+def evidence_project(work, monkeypatch, mode="report"):
+    cfg = work.parents[2] / "sw-factory.yaml"
+    cfg.write_text(cfg.read_text().replace("orchestration:\n", f"orchestration:\n  verification: {mode}\n"))
+    monkeypatch.setenv("SW_FACTORY_HOST", "codex")
+    monkeypatch.setenv("SW_FACTORY_SESSION", "supervisor")
+
+
+def test_record_failures_unknowns_and_mismatch(review, monkeypatch):
+    from swfactory.evidence import Observation
+
+    work, invoke, calls = review
+    evidence_project(work, monkeypatch)
+    folder = work / "assignments/T1/r1/lens-correctness--primary"
+    assert invoke(fail=True) == 1
+    assert json.loads((folder / "attempt-1.json").read_bytes())["status"] == "failed"
+    assert invoke(observation=Observation("claude-result", "cmd", "different-model")) == 1
+    assert json.loads((folder / "attempt-2.json").read_bytes())["status"] == "mismatch"
+    assert not (work / "reviews/T1-r1-correctness.md").exists()
+    assert invoke() == 0
+    record = json.loads((folder / "attempt-3.json").read_bytes())
+    assert record["status"] == "unknown" and record["allowed"]
+    assert invoke("T1", "second") == 0
+    combine = ["panel", "combine", str(work), "--task", "T1", "--round", "1"]
+    assert cli.main(combine) == 0
+    (folder / "attempt-3.json").write_text("{}")
+    assert cli.main(combine) == 2
+
+
+def test_host_claim_never_proves_a_field(review, monkeypatch):
+    work, invoke, _ = review
+    evidence_project(work, monkeypatch)
+    assert invoke() == 0
+    key = "T1:r1:lens-correctness:second"
+    host = ["role", "evidence", "FEA-9", "--assignment", key, "--project", str(work)]
+    meta = work.parents[2] / "metadata.json"
+    meta.write_text(json.dumps(dict(thread_id="thread", model="extra-reviewer", reasoningEffort="high",
+                                    observed_at="2026-12-12T12:30:00Z", secret="ignored")))
+    flags = ["--session", "thread", "--metadata", str(meta)]
+    assert cli.main(host + ["--phase", "start", *flags]) == 0
+    assert cli.main(host + ["--phase", "start", *flags]) == 1
+    output = work / "reviews/T1-r1-correctness--second.md"
+    output.write_text("VERDICT: PASS")
+    assert cli.main(host + ["--phase", "finish", "--session", "wrong"]) != 0
+    assert cli.main(host + ["--phase", "finish", *flags]) == 0
+    assert cli.main(host + ["--phase", "finish", *flags]) != 0
+    record = work / "assignments/T1/r1/lens-correctness--second/attempt-1.json"
+    saved = json.loads(record.read_bytes())
+    assert saved["source"] == "host-reported" and saved["status"] == "unknown"
+    assert "ignored" not in record.read_text()
+
+
+def test_required_mode_no_dispatch_or_freeze(review, monkeypatch):
+    work, invoke, calls = review
+    evidence_project(work, monkeypatch, "required")
+    assert invoke() == 1 and not calls
+    assert not (work / "assignments").exists()
+
+
 def test_explicit_commit_does_not_override_changed_target(review, monkeypatch):
     work, invoke, _ = review
     assert invoke() == invoke("T1", "second") == 0
@@ -217,12 +278,13 @@ def test_compare_complete_maps():
     assert not same_revision("a@1, b@2", "b@3,a@1")
 
 
-def test_report_refused_before_evidence_is_available(review, capsys):
+def test_report_requires_lead_even_without_ownership(review, capsys, monkeypatch):
+    monkeypatch.delenv("SW_FACTORY_SESSION", raising=False)
     work, invoke, calls = review
     cfg = work.parents[2] / "sw-factory.yaml"
     cfg.write_text(cfg.read_text().replace("orchestration:\n", "orchestration:\n  verification: report\n"))
-    assert invoke() == 2
-    assert "verification" in capsys.readouterr().err
+    assert invoke() == 1
+    assert "SW_FACTORY_SESSION" in capsys.readouterr().err
     assert not (work / "assignments").exists() and not calls
 
 

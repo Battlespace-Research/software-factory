@@ -125,8 +125,7 @@ Leave out `orchestration` to keep the original workflow. Even an empty mapping o
 An opted-in project can dispatch code reviewers with or without ownership.
 Run other roles from the lead session. Render prompts to separate files outside
 the product and records folders. Keep reviewers independent.
-Document approval requires the current document panel. The gate rechecks the latest task panel before verification and before saving the report. An explicit reviewed commit must match the panel. For multiple targets supply the complete map. Keep verification
-off until the evidence checks are available. Prompt rendering enforces external
+Document approval requires the current document panel. The gate rechecks the latest task panel before verification and before saving the report. An explicit reviewed commit must match the panel. For multiple targets supply the complete map. Use report mode to see what the provider confirms. Prompt rendering enforces external
 staging. Dispatch also refuses any brief inside the item's reviews folder.
 
 Use `sw-factory role freeze --item FEA-1 --artifact T2 --round 1 --host openai --author openai`
@@ -142,7 +141,7 @@ its `archive/` folder. The operating system releases each slot lock on exit.
 Persistent lock files under the common Git folder in `sw-factory/slots/` are
 normal. Leave them in place so simultaneous attempts lock the same file.
 After a crash, follow session recovery and start a new attempt. The separate
-`r<N>/<role>--<reviewer>/` folders are reserved for execution evidence.
+`r<N>/<role>--<reviewer>/` folders hold numbered execution records in report mode.
 Re-running one vote archives its earlier attempt and removes its credit.
 A missing peer takes precedence over objections. A reviewer assigned only to the
 first round must resolve any blocking findings before leaving the review.
@@ -177,7 +176,7 @@ For native jobs the lead uses `session begin FEA-1 --assignment KEY` and the mat
 that it has stopped, even if its inputs changed. It grants no review credit.
 The optional boolean `ownership` defaults to false. The optional `verification` mode
 accepts `off` (default), `report` or `required`. The optional `failure_review` names
-a read-only role and has no default. Only ownership is active in this step. Required verification blocks acquisition until direct evidence is available.
+a read-only role and has no default. Required verification blocks acquisition until direct evidence is available.
 A profile uses the app name `codex` or `claude`. Role commands use the vendor name
 `openai` or `claude`. Try this read-only command from either project layout.
 
@@ -239,3 +238,44 @@ Successful session responses include `action`, `item`, `owner`, `workers`, `jobs
 `transfer`. An unowned item has a null owner. The latest transfer includes the previous
 owner, note, timestamp and snapshot. Acquisition returns `run` and check returns
 `identity` and any assignment. Status is available to observers without credentials.
+
+### Checking model and effort
+
+Use `orchestration.verification` to choose how the factory treats missing evidence.
+The default `off` preserves existing stamps. In `report` mode unknown fields are
+allowed and mismatches are refused. In `required` mode both fields must be
+independently verified before the factory credits the work. No available
+provider currently confirms both. Preview lists missing fields before
+dispatch. The factory never switches modes automatically.
+
+With ownership on, acquire and check the session before work. Without
+ownership set `SW_FACTORY_HOST` and `SW_FACTORY_SESSION` for the actual lead
+in report mode, including commands that do not have a host argument.
+The factory checks that lead again before publication. Status, release
+and recovery remain available when a check refuses further work.
+
+For command roles the factory captures observations directly. A Claude
+success with a session ID and one modelUsage key identifies a model.
+Multiple models leave it unknown. Codex exec supplies a thread ID for
+correlation only. Neither provides effort. An explicit fallback starts
+another attempt and retains both requested bindings.
+
+For host-managed reviews in report mode, freeze the round first. With
+ownership enabled, begin the native job, then issue these commands around
+the host's work. Use the actual session ID for the reviewer. Save the
+unchanged reply at the assigned review path before finish. End the native
+job after it stops, even if the result was rejected.
+
+```console
+sw-factory role evidence FEA-1 --assignment T2:r1:lens-correctness:primary --phase start --session SESSION
+sw-factory role evidence FEA-1 --assignment T2:r1:lens-correctness:primary --phase finish --session SESSION --metadata FILE
+```
+
+Optional metadata is a minimal JSON object containing `thread_id`, `model`,
+`reasoningEffort` and a timezone-qualified `observed_at` timestamp.
+Relay only those fields from the host's thread details. A relayed value is
+unverified. Differences appear separately in discrepancies. Never include
+transcripts or credentials. Review the requested and observed fields in
+`assignments/<artifact>/r<N>/<role>--<reviewer>/attempt-<number>.json`.
+The panel rechecks the latest attempt and output digest before crediting a vote.
+

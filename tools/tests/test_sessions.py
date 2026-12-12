@@ -709,3 +709,32 @@ def test_gate_job_checks_current_reviews(project, records, owned):
     assert gate(Namespace(), find_project(records), find_work_item(records, "FEA-1"), session, run) == 0
     assert not session.status()["jobs"]
 
+
+def test_native_report_requires_current_job(owned):
+    from swfactory.sessions import Refused
+
+    session, _, row = owned
+    with pytest.raises(Refused, match="session begin"), session.mutation(native=ASSIGNMENT):
+        pytest.fail("no active job")
+    session.begin(ASSIGNMENT, lambda key: row)
+    with session.mutation(native=ASSIGNMENT) as lead:
+        assert lead["session"] == "same"
+    session.end(ASSIGNMENT)
+    with pytest.raises(Refused, match="session begin"), session.mutation(native=ASSIGNMENT):
+        pytest.fail("finished job")
+
+
+def test_owner_report_records_unknown_and_allows_release(records, project, monkeypatch, capsys):
+    from swfactory.cli import main
+
+    cfg = records / "sw-factory.yaml"
+    cfg.write_text(cfg.read_text() + "  verification: report\n")
+    args = ["FEA-1", "--project", str(records)]
+    assert main(["session", "acquire", *args, "--host", "codex", "--session", "same"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["owner"]["evidence"]["status"] == "unknown"
+    identify(monkeypatch, result["run"])
+    cfg.write_text(cfg.read_text().replace("verification: report", "verification: required"))
+    assert main(["session", "check", *args]) == 1
+    assert main(["session", "release", *args, "--note", "strict unavailable"]) == 0
+

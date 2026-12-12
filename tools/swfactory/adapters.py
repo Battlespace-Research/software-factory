@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from swfactory.config import ConfigError
+from swfactory.evidence import Observation, command_observation
 from swfactory.reference import reference_marker
 from swfactory.roles import ResolvedRole, Vendor
 
@@ -42,6 +43,7 @@ CODEX_EXEC_FLAGS = {
     "config": "-c",
     "sandbox": "-s",
     "output_file": "-o",
+    "events": "--json",
     "output_schema": "--output-schema",
     "stdin": "-",  # the prompt argument that means "read the prompt from stdin"
 }
@@ -215,6 +217,7 @@ class RunResult:
     out_path: Path
     stderr_tail: str
     suggest_fallback: bool
+    observation: Observation | None = None
 
 
 def _tail(text: str) -> str:
@@ -449,6 +452,7 @@ def _stamp(r: ResolvedRole, inv: Invocation, extra: list[str], reference: str | 
 def _execute(
     inv: Invocation, r: ResolvedRole, prompt_text: str, out_path: Path, partial: Path,
     argv: list[str], extra: list[str], timeout_s: int, sandbox_check: bool = True,
+    capture_evidence: bool = False,
 ) -> RunResult:
     def failed(exit_code: int | None, why: str, suggest_fallback: bool = True) -> RunResult:
         _discard(out_path, partial)
@@ -474,17 +478,20 @@ def _execute(
     if exit_code != 0:
         return failed(exit_code, _tail(stderr) or f"{argv[0]} exited with code {exit_code}")
 
-    text, problem = _reviewer_text(r, partial, stdout)
+    observation = command_observation(r.vendor, stdout) if capture_evidence else None
+    # JSON events may contain sensitive text. Never treat them as a review.
+    text, problem = _reviewer_text(r, partial, "" if capture_evidence and r.vendor == "openai" else stdout)
     if problem:
         return failed(exit_code, problem)
     stamp = _stamp(r, inv, extra, reference_marker(prompt_text), sandbox_check)
     partial.write_text(f"{text}\n\n{stamp}\n", encoding="utf-8", newline="\n")
     os.replace(partial, out_path)
-    return RunResult(ok=True, exit_code=exit_code, out_path=out_path, stderr_tail=_tail(stderr), suggest_fallback=False)
+    return RunResult(ok=True, exit_code=exit_code, out_path=out_path, stderr_tail=_tail(stderr),
+                     suggest_fallback=False, observation=observation)
 
 
 def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path: Path, timeout_s: int = 3600,
-                   sandbox_check: bool = True) -> RunResult:
+                   sandbox_check: bool = True, *, capture_evidence: bool = False) -> RunResult:
     """Run a ``command`` invocation: prompt on stdin, the reviewer's text to ``out_path``.
 
     The vendor CLI is pointed at ``<out_path>.partial``, never at ``out_path``. On success the text
@@ -510,8 +517,10 @@ def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path:
     partial = out_path.with_name(out_path.name + PARTIAL_SUFFIX)
     extra = _extra_codex_args(sandbox_check) if r.vendor == "openai" else []
     argv = _redirect_output(_with_extra(inv.argv, extra), out_path, partial)
+    if capture_evidence and r.vendor == "openai":
+        argv = _with_extra(argv, [CODEX_EXEC_FLAGS["events"]])
     try:
-        return _execute(inv, r, prompt_text, out_path, partial, argv, extra, timeout_s, sandbox_check)
+        return _execute(inv, r, prompt_text, out_path, partial, argv, extra, timeout_s, sandbox_check, capture_evidence)
     except BaseException:
         _discard(out_path, partial)
         raise

@@ -242,7 +242,9 @@ def _cmd_role_run(args: argparse.Namespace) -> int:
             prompt_text = args.prompt.read_text(encoding="utf-8-sig")
         except OSError as err:
             return _print_problems([f"cannot read the prompt file {args.prompt}: {err}"])
-        result = run_invocation(inv, r, prompt_text, args.out, sandbox_check=_sandbox_check(args.project))
+        options = {"capture_evidence": True} if getattr(args, "capture_evidence", False) else {}
+        result = run_invocation(inv, r, prompt_text, args.out, sandbox_check=_sandbox_check(args.project), **options)
+        args.observation = getattr(result, "observation", None)
     except (OSError, GitError, ValueError) as err:
         return _print_problems([str(err)])
     except ConfigError as err:
@@ -697,6 +699,8 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         with args.gate_job.publish() if hasattr(args, "gate_job") else contextlib.nullcontext():
             if cfg.orchestration is not None and _reviewed_task(args, paths, item) != (reviewed, assignment_digest):
                 raise Refused("review changed while the gate ran")
+            if cfg.orchestration is not None and not hasattr(args, "gate_job"):
+                session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
             path = write_gate_report(item.path, report)
     except ConfigError as err:
         return _print_problems(err.problems)
@@ -973,6 +977,14 @@ def build_parser() -> argparse.ArgumentParser:
         "run",
         help="run a headless role: prompt file in, review file out (exit 0 done, 1 failed, 3 not a command)",
     )
+    evidence = role_commands.add_parser("evidence", help="record a host-managed review attempt")
+    evidence.set_defaults(handler=session_cli.native_evidence)
+    evidence.add_argument("id")
+    evidence.add_argument("--assignment", required=True)
+    evidence.add_argument("--phase", required=True, choices=("start", "finish"))
+    evidence.add_argument("--session", required=True)
+    evidence.add_argument("--metadata", type=Path)
+    evidence.add_argument("--project", type=Path)
     preview = role_commands.add_parser("preview", help="show a proposed team without running it")
     preview.add_argument("--host", required=True, choices=get_args(Vendor))
     preview.add_argument("--author", required=True, choices=get_args(Vendor))
@@ -1410,7 +1422,7 @@ def _dispatch(args, handler):
     if handler == _cmd_prompt_render:
         session_cli.observer_output(args)
     if (handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
-                    _cmd_role_run, _cmd_freeze, _cmd_panel_combine, _cmd_gate) or (handler == _cmd_target_check and args.fix)):
+                    _cmd_role_run, _cmd_freeze, _cmd_panel_combine, _cmd_gate, session_cli.native_evidence) or (handler == _cmd_target_check and args.fix)):
         project = args.work_dir if handler == _cmd_panel_combine else args.project
         try:
             paths = project_from_option(project)
@@ -1431,11 +1443,11 @@ def _dispatch(args, handler):
             item = find_work_item(paths.records, name)
             if handler == _cmd_panel_combine and args.work_dir.resolve() != item.path.resolve():
                 raise Refused("expected the item folder")
-            session = Session(paths.records, item.id) if cfg.orchestration["ownership"] else None
+            session = session_cli.checked_session(paths, item) if cfg.orchestration["ownership"] else None
+            if not session:
+                session_cli.check_unowned(cfg, args)
             if cfg.orchestration["verification"] == "required":
                 raise Refused("cannot verify this lead directly")
-            if cfg.orchestration["verification"] != "off":
-                raise ValueError("verification must be off until execution evidence is available")
             if handler in (_cmd_freeze, _cmd_role_run):
                 if session:
                     session.check()
@@ -1467,7 +1479,10 @@ def _dispatch(args, handler):
                 return session_cli.role_run(args, paths, item, session, handler)
             if handler == _cmd_gate:
                 return session_cli.gate(args, paths, item, session, handler) if session else handler(args)
-            with session.mutation() if session else contextlib.nullcontext():
+            native = args.assignment if handler == session_cli.native_evidence else None
+            with session.mutation(native=native) if session else contextlib.nullcontext() as lead:
+                if handler == session_cli.native_evidence:
+                    return session_cli.native_evidence(args, paths, item, lead)
                 return handler(args)
     return handler(args)
 
