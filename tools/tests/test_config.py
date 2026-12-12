@@ -829,3 +829,40 @@ def test_check_config_report_separates_errors_from_warnings(tmp_path):
     write_project(tmp_path, verify=None)
     report = check_config_report(tmp_path)
     assert report.errors == [] and len(report.warnings) == 2
+
+
+def test_orchestration_opt_in(tmp_path):
+    assert load_project_config(write_project(tmp_path)).orchestration is None
+    path = write_project(tmp_path, orchestration={})
+    assert load_project_config(path).orchestration == {"ownership": False, "verification": "off", "profiles": {}}
+    path = write_project(tmp_path)
+    with path.open("a") as f:
+        f.write("orchestration: null\n")
+    with pytest.raises(ConfigError, match="orchestration"):
+        load_project_config(path)
+
+
+@pytest.mark.parametrize("settings", [
+    [], {"unknown": {}}, {"ownership": 1}, {"verification": "optional"}, {"profiles": []},
+    {"failure_review": "missing"}, {"failure_review": "implementer"}, {"profiles": {"openai": {}}},
+    {"profiles": {"claude": None}}, {"profiles": {"codex": {"lead": {"model": "x"}}}},
+    {"profiles": {"codex": {"roles": {"bogus": {}}}}},
+    {"profiles": {"codex": {"roles": {"author": {"bindings": {"openai": {"model": "different"}}}}}}},
+    {"profiles": {"claude": {"reviewers": {"tester": []}}}},
+])
+def test_invalid_orchestration(tmp_path, settings):
+    with pytest.raises(ConfigError, match="orchestration"):
+        load_project_config(write_project(tmp_path, orchestration=settings))
+
+
+@pytest.mark.parametrize("changes", [
+    {"id": "primary"}, {"id": "bad/"}, {"id": "a" * 33}, {"provider": "strange"},
+    {"model": " "}, {"effort": 3}, {"rounds": "last"}, {"typo": True},
+    {"id": "extra"}, {"model": "one"},
+])
+def test_invalid_or_duplicate_peer(tmp_path, changes):
+    peer = dict(id="extra", provider="gemini", model="one", effort="high", rounds="first")
+    second = {**peer, "id": "second", "model": "two", **changes}
+    profile = {"reviewers": {"lens-spec": [peer, second]}}
+    with pytest.raises(ConfigError, match="lens-spec"):
+        load_project_config(write_project(tmp_path, orchestration={"profiles": {"codex": profile}}))

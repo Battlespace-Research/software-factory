@@ -150,11 +150,68 @@ def _cmd_role_help(args: argparse.Namespace) -> int:
     return EXIT_USAGE
 
 
+def _role_project(project: Path | None):
+    """Discover opt-in profiles without applying legacy overrides implicitly."""
+    if project is not None:
+        file = project / PROJECT_CONFIG if project.is_dir() else project
+    else:
+        try:
+            file = find_project(Path.cwd()).records / PROJECT_CONFIG
+        except FileNotFoundError:
+            return None
+    cfg = load_project_config(file)
+    return cfg if cfg.orchestration is not None else None
+
+
+def _cmd_preview(args: argparse.Namespace) -> int:
+    from swfactory.assignments import preview
+    try:
+        root = project_from_option(args.project).records
+        cfg = load_project_config(root / PROJECT_CONFIG)
+        rules = load_review_md(root / "REVIEW.md")
+        result = preview(cfg, rules, args.host, args.author, args.track, args.round)
+    except (ConfigError, OSError, ValueError) as exc:
+        return _print_problems([str(exc)])
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def _resolve_request(args: argparse.Namespace):
+    cfg = _role_project(args.project)
+    if not cfg:
+        if args.item or args.artifact:
+            raise ValueError("item context needs orchestration enabled")
+        return resolve_role(_load_role_table(args.project), args.role, args.host, args.author, args.fallback)
+    from swfactory.assignments import latest, recover_author
+    from swfactory.roles import ResolvedRole, profile_table
+    if bool(args.item) != bool(args.artifact):
+        raise ValueError("--item and --artifact go together")
+    if args.item:
+        work = find_work_item(project_from_option(args.project).records, args.item).path
+        saved = latest(work, args.artifact)
+        if saved and args.role.startswith(("doc-reviewer-", "lens-")):
+            if args.author and args.author != saved["author"]:
+                raise ValueError("author conflicts with frozen assignment")
+            role = saved["policy"]["roles"].get(args.role)
+            if role is None:
+                raise ValueError("unknown role in saved policy")
+            return ResolvedRole(**role["fallback" if args.fallback else "resolved"])
+        if not saved and args.role.startswith(("doc-reviewer-", "lens-")):
+            known, mixed = recover_author(work, cfg, args.artifact)
+            if mixed or not (known or args.author):
+                raise ValueError("unknown original author, record an author decision and supply --author")
+            if known and args.author and known != args.author:
+                raise ValueError("author conflicts with recorded attribution")
+            args.author = known or args.author
+    return resolve_role(profile_table(cfg, args.host), args.role, args.host, args.author, args.fallback)
+
+
 def _cmd_role_resolve(args: argparse.Namespace) -> int:
     try:
-        table = _load_role_table(args.project)
-        r = resolve_role(table, args.role, args.host, args.author, args.fallback)
+        r = _resolve_request(args)
         inv = plan_invocation(r, args.host, _PLACEHOLDER_OUT)
+    except (OSError, GitError, ValueError) as err:
+        return _print_problems([str(err)])
     except ConfigError as err:
         return _print_problems(err.problems)
     print(json.dumps({"resolved": asdict(r), "invocation": asdict(inv)}, indent=2))
@@ -163,8 +220,9 @@ def _cmd_role_resolve(args: argparse.Namespace) -> int:
 
 def _cmd_role_run(args: argparse.Namespace) -> int:
     try:
-        table = _load_role_table(args.project)
-        r = resolve_role(table, args.role, args.host, args.author, args.fallback)
+        r = _resolve_request(args)
+        if _role_project(args.project):
+            raise ValueError("profile execution requires assignment dispatch support")
         inv = plan_invocation(r, args.host, args.out, args.schema)
         if inv.kind == "main":
             print(f"run role {r.role} in the main session")
@@ -181,6 +239,8 @@ def _cmd_role_run(args: argparse.Namespace) -> int:
         except OSError as err:
             return _print_problems([f"cannot read the prompt file {args.prompt}: {err}"])
         result = run_invocation(inv, r, prompt_text, args.out, sandbox_check=_sandbox_check(args.project))
+    except (OSError, GitError, ValueError) as err:
+        return _print_problems([str(err)])
     except ConfigError as err:
         return _print_problems(err.problems)
     if result.ok:
@@ -772,7 +832,16 @@ def build_parser() -> argparse.ArgumentParser:
         "run",
         help="run a headless role: prompt file in, review file out (exit 0 done, 1 failed, 3 not a command)",
     )
+    preview = role_commands.add_parser("preview", help="show a proposed team without running it")
+    preview.add_argument("--host", required=True, choices=get_args(Vendor))
+    preview.add_argument("--author", required=True, choices=get_args(Vendor))
+    preview.add_argument("--track", required=True, choices=TRACK_PREFIX)
+    preview.add_argument("--round", required=True, type=int)
+    preview.add_argument("--project", type=Path)
+    preview.set_defaults(handler=_cmd_preview)
     for sub in (resolve, run):
+        sub.add_argument("--item", help="work ID for an orchestration profile")
+        sub.add_argument("--artifact", help="task ID, spec or plan")
         sub.add_argument("role", metavar="ROLE", help="a role name from roles.yaml")
         sub.add_argument("--host", required=True, choices=get_args(Vendor), help="the vendor of the session")
         sub.add_argument(

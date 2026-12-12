@@ -6,7 +6,7 @@ import dataclasses
 import pytest
 
 from swfactory.config import ConfigError, factory_home, load_role_table
-from swfactory.roles import ResolvedRole, other_vendor, resolve_role
+from swfactory.roles import ResolvedRole, other_vendor, profile_peers, profile_table, resolve_role
 
 
 def test_other_vendor_swaps_the_two_vendors():
@@ -94,3 +94,32 @@ def test_every_default_role_resolves_to_a_binding_on_every_host(table, host, aut
             assert isinstance(r, ResolvedRole)
             assert r.vendor in ("claude", "openai") and r.model and r.effort
             assert r.fallback_used is use_fallback
+
+
+def test_profile_order_and_host_isolation(cfg):
+    peer = dict(id="extra", provider="gemini", model="example", effort="high", rounds="first")
+    cfg.role_overrides = {
+        "tester": {"bindings": {"openai": {"model": "project"}}},
+        "author": {"bindings": {"openai": {"model": "project"}}},
+    }
+    profile = {
+        "lead": {"model": "lead", "effort": "low"},
+        "roles": {"tester": {"bindings": {"openai": {"effort": "medium"}}}},
+        "reviewers": {"doc-reviewer-b": [peer]},
+    }
+    cfg.orchestration = {"profiles": {"codex": profile}}
+    codex = profile_table(cfg, "openai")
+    for role in ("author", "implementer", "interviewer"):
+        assert codex.roles[role].bindings["openai"].model == "lead"
+    tester = codex.roles["tester"].bindings["openai"]
+    assert (tester.model, tester.effort) == ("project", "medium")
+    assert profile_peers(cfg, "openai", "doc-reviewer-b") == [peer]
+    assert profile_peers(cfg, "claude", "doc-reviewer-b") == []
+    claude = profile_table(cfg, "claude")
+    assert claude.roles["author"].bindings["claude"] == claude.roles["implementer"].bindings["claude"]
+    assert claude.roles["tester"].bindings["openai"].effort != "medium"
+
+
+def test_legacy_profile_unchanged(cfg, table):
+    assert profile_table(cfg, "claude") == table
+    assert profile_peers(cfg, "claude", "lens-spec") == []

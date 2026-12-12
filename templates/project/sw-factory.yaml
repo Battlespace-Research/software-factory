@@ -86,3 +86,19 @@ roles: {}
 
 # Mirror work items to GitHub issues. Leave false: the files in sw-factory/work/ are the source of truth.
 github_mirror: false
+
+# Optional team profiles. Omit this entire section to retain the original workflow.
+# Replace the sample bindings with ones available in your installation.
+# orchestration:
+#   ownership: false
+#   verification: "off"  # off, report or required
+#   failure_review: lens-correctness
+#   profiles:
+#     codex:
+#       lead: {model: chosen-lead, effort: high}
+#       roles: {}
+#       reviewers:
+#         lens-correctness:
+#           - {id: second, provider: claude, model: another-reviewer, effort: high, rounds: all}
+#     claude: {}
+

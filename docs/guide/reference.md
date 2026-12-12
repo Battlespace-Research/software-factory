@@ -116,3 +116,37 @@ Setup writes every key of `sw-factory.yaml` with its default and a comment sayin
 | `FACTORY_HOME` | Where the factory's files are (`config/`, `prompts/`, `templates/`). Needed only if `sw-factory` can't find them from its install. |
 | `FACTORY_SKILL_PATHS` | Extra folders to search for installed skills, separated like `PATH`. |
 | `FACTORY_CODEX_ARGS` | Extra arguments added to every `codex exec` run, for example `-c windows.sandbox="unelevated"` when Codex's elevated Windows sandbox fails. Anything that would change a reviewer's sandbox, approvals, output file or working folder is refused, unless the project sets `review.sandbox_check: false`. |
+
+## Team profiles
+
+Leave out `orchestration` to keep the original workflow. Even an empty mapping opts in.
+A profile uses the app name `codex` or `claude`. Role commands use the vendor name
+`openai` or `claude`. Try this read-only command from either project layout.
+
+```console
+sw-factory role preview --host openai --author openai --track feature --round 1
+```
+
+The JSON lists roles, peers, conditional lens rules, evidence sources and gaps.
+A preview creates no records and proves no execution. Use `--track fix`, `feature`
+or `epic`. Use `--project` to select a records directory or its settings file.
+
+In each profile, `lead` has `model` and `effort`. Defaults come from the role table,
+then project overrides, then the lead binding, then profile `roles` overrides.
+Without an explicit lead, the author's binding supplies the shared default for main
+roles. They must agree. Under `reviewers`, use the role name and a list of extra
+reviewers. For each, give a unique lowercase `id` starting with a letter (letters,
+digits and hyphens, at most 32 characters, excluding `primary`), `provider`
+(openai, claude or gemini), `model`, `effort` and `rounds` (first or all).
+Choose distinct provider and model pairs for a given role.
+
+`sw-factory role resolve lens-correctness --item FEA-1 --artifact T2 --host claude`
+looks up a saved assignment. A task, spec or plan retains its author and review
+policy after a handoff. Assignments live in `assignments/<artifact>/r<N>.json`
+in the work folder. For older work, the factory checks the task's implementer or
+document author's commit trailers. If attribution is unclear, record the owner's
+decision naming the vendor in decisions.md and give `--author`. Policy changes
+also need an owner decision for a new round. Use a unique decision ID, write
+the approver's name followed by a colon in the Decision column, and give a reason
+in the Why column. Preserve the original rounds.
+

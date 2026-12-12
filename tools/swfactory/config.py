@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import os
 import posixpath
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -406,6 +407,98 @@ class ProjectConfig:
     targets: dict[str, TargetConfig] = field(default_factory=dict)
     sandbox_check: bool = True
     warnings: list[str] = field(default_factory=list)  # departures from the factory's defaults; never refuse
+    orchestration: dict | None = None
+
+
+def _check_peers(where: str, peers: Any, problems: list[str]) -> None:
+    if not isinstance(peers, list):
+        problems.append(f"{where}: expected a list of peers")
+        return
+    ids: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
+    for index, peer in enumerate(peers):
+        prefix = f"{where}[{index}]"
+        if not isinstance(peer, dict):
+            problems.append(f"{prefix}: expected a mapping")
+            continue
+        for key in peer.keys() - {"id", "provider", "model", "effort", "rounds"}:
+            problems.append(f"{prefix}: unknown key {key!r}")
+        name = peer.get("id")
+        if not _is_str(name) or not re.fullmatch("[a-z][a-z0-9-]{0,31}", name) or name == "primary":
+            problems.append(f"{prefix}: invalid or reserved peer id {name!r}")
+        elif name in ids:
+            problems.append(f"{prefix}: duplicate peer id {name!r}")
+        else:
+            ids.add(name)
+        provider, model = peer.get("provider"), peer.get("model")
+        _expect_choice(prefix, "provider", provider, ("openai", "claude", "gemini"), problems)
+        _expect_choice(prefix, "rounds", peer.get("rounds"), ("first", "all"), problems)
+        for key in ("model", "effort"):
+            if not _is_str(peer.get(key)):
+                problems.append(f"{prefix}: {key} must be a non-empty string")
+        if _is_str(provider) and _is_str(model):
+            if (provider, model) in pairs:
+                problems.append(f"{prefix}: duplicate provider/model {provider}/{model}")
+            pairs.add((provider, model))
+
+
+def _check_orchestration(cfg: ProjectConfig, raw: Any, problems: list[str]) -> None:
+    """Validate both profiles before a project can use either one."""
+    from swfactory.roles import profile_table
+
+    if not isinstance(raw, dict):
+        problems.append("orchestration must be a mapping")
+        return
+    for key in raw.keys() - {"profiles", "ownership", "verification", "failure_review"}:
+        problems.append(f"orchestration: unknown key {key!r}")
+    settings = {"ownership": False, "verification": "off", "profiles": {}, **raw}
+    if not isinstance(settings["ownership"], bool):
+        problems.append("orchestration.ownership must be true or false")
+    if settings["verification"] is False:  # PyYAML reads unquoted off as false.
+        settings["verification"] = "off"
+    _expect_choice("orchestration", "verification", settings["verification"], ("off", "report", "required"), problems)
+    profiles = settings["profiles"]
+    if not isinstance(profiles, dict):
+        problems.append("orchestration.profiles must be a mapping")
+        return
+    for key in profiles.keys() - {"codex", "claude"}:
+        problems.append(f"orchestration.profiles: unknown host {key!r}")
+    cfg.orchestration = settings
+    for name, host in (("codex", "openai"), ("claude", "claude")):
+        where = f"orchestration.profiles.{name}"
+        profile = profiles.get(name, {})
+        if not isinstance(profile, dict):
+            problems.append(f"{where} must be a mapping")
+            continue
+        for key in profile.keys() - {"lead", "roles", "reviewers"}:
+            problems.append(f"{where}: unknown key {key!r}")
+        if "lead" in profile:
+            lead = profile["lead"]
+            if (not isinstance(lead, dict) or lead.keys() != {"model", "effort"}
+                    or not all(_is_str(value) for value in lead.values())):
+                problems.append(f"{where}.lead requires model and effort as non-empty strings")
+                continue
+        if not isinstance(profile.get("roles", {}), dict):
+            problems.append(f"{where}.roles must be a mapping")
+            continue
+        try:
+            table = profile_table(cfg, host)
+        except ConfigError as err:
+            problems.extend(f"{where}: {problem}" for problem in err.problems)
+            continue
+        if "failure_review" in settings:
+            role = settings["failure_review"]
+            if not _is_str(role) or role not in table.roles or table.roles[role].access != "read-only":
+                problems.append(f"{where}: failure_review must name a read-only role")
+        reviewers = profile.get("reviewers", {})
+        if not isinstance(reviewers, dict):
+            problems.append(f"{where}.reviewers must be a mapping")
+            continue
+        for role, peers in reviewers.items():
+            if role not in table.roles or not role.startswith(("lens-", "doc-reviewer-")):
+                problems.append(f"{where}.reviewers: unknown review category {role!r}")
+                continue
+            _check_peers(f"{where}.reviewers.{role}", peers, problems)
 
 
 def _build_targets(file: str, raw: Any, problems: list[str]) -> dict[str, TargetConfig]:
@@ -575,7 +668,7 @@ def load_project_config(path: Path) -> ProjectConfig:
 
     if problems:
         raise ConfigError(problems)
-    return ProjectConfig(
+    cfg = ProjectConfig(
         project=project,
         base_branch=base_branch,
         branching=branching,
@@ -598,6 +691,11 @@ def load_project_config(path: Path) -> ProjectConfig:
         sandbox_check=sandbox_check,
         warnings=warnings,
     )
+    if "orchestration" in data:
+        _check_orchestration(cfg, data["orchestration"], problems)
+        if problems:
+            raise ConfigError(problems)
+    return cfg
 
 
 # --------------------------------------------------------------------------- whole-config check
