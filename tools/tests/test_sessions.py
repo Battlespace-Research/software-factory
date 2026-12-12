@@ -91,9 +91,11 @@ def test_explicit_recovery_after_crash(records, monkeypatch):
         item.release("wrong identity")
     identify(monkeypatch, run)
     assert item.check()["identity"] == "lead"
-    for args in [(run, False, True, "x"), (run, True, False, "x"), ("old", True, True, "x")]:
-        with pytest.raises(Refused):
+    for args in [(run, False, True, "x"), (run, True, False, "x")]:
+        with pytest.raises(ValueError):
             item.recover(*args)
+    with pytest.raises(Refused):
+        item.recover("old", True, True, "x")
     with pytest.raises(ValueError):
         item.release(" ")
     item.recover(run, True, True, "confirmed stopped")
@@ -250,4 +252,85 @@ def test_handoff_rechecks_snapshot_before_grant(project, records, capsys, monkey
     approval.write_text("accepted")
     assert call("acquire", "--host", "claude", "--session", "next") == 0
     assert state.status()["owner"]["host"] == "claude"
+
+
+def _call_cli(root, action, *args):
+    from swfactory.cli import main
+    return main(["session", action, "FEA-1", "--project", str(root), *args])
+
+
+def _commit(root):
+    run_git(root, "add", ".")
+    run_git(root, "-c", "user.name=Example", "-c", "user.email=fixture@example.org", "commit", "-qm", "fixture")
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_handoff_across_unrelated_changes(project, records, monkeypatch, capsys, linked):
+    _commit(records)
+    assert _call_cli(records, "acquire", "--host", "codex", "--session", "same") == 0
+    identify(monkeypatch, json.loads(capsys.readouterr().out)["run"])
+    assert _call_cli(records, "release", "--note", "next") == 0
+    if linked:
+        new = records.parent / "next"
+        run_git(records, "worktree", "add", "-q", "-b", "successor", str(new))
+    else:
+        new = records
+        other = project.parent / "FIX-2-other"
+        other.mkdir()
+        (other / "progress.md").write_text("unrelated")
+        _commit(records)
+    assert _call_cli(new, "acquire", "--host", "claude", "--session", "new") == 0
+
+
+def test_explicit_handoff_reconciliation(project, records, monkeypatch, capsys):
+    assert _call_cli(records, "acquire", "--host", "codex", "--session", "same") == 0
+    run = json.loads(capsys.readouterr().out)["run"]
+    identify(monkeypatch, run)
+    assert _call_cli(records, "release", "--note", "next") == 0
+    capsys.readouterr()
+    (project / "progress.md").write_text("Updated")
+    acquire = records, "acquire", "--host", "claude", "--session", "new"
+    assert _call_cli(*acquire) == 1
+    assert _call_cli(*acquire, "--accept-handoff", "other", "--note", "checked") == 1
+    assert _call_cli(*acquire, "--accept-handoff", run) == 2
+    assert _call_cli(*acquire, "--accept-handoff", run, "--note", "checked") == 0
+    handoff = json.loads(capsys.readouterr().out)["transfer"]
+    assert handoff["accepted"]["note"] == "checked" and "pending" in handoff["accepted"]["changed"]
+    assert handoff["snapshot"]["pending"] == "pending test"
+
+
+def test_recover_missing_target(project, records, capsys):
+    assert _call_cli(records, "acquire", "--host", "codex", "--session", "same") == 0
+    run = json.loads(capsys.readouterr().out)["run"]
+    (project / "targets.yaml").write_text("- {path: missing, branch: topic, base: main, start: abc}\n")
+    recover = records, "recover", "--expected-run", run, "--note", "stopped"
+    assert _call_cli(*recover) == 2
+    assert capsys.readouterr().err
+    assert _call_cli(*recover, "--drained", "--owner-confirmed") == 0
+    assert json.loads(capsys.readouterr().out)["transfer"]["snapshot"]["error"]
+
+
+def test_cli_invalid_state_and_opt_out(project, records, capsys):
+    from swfactory.sessions import Session
+
+    state = Session(records, "FEA-1")
+    state.path.parent.mkdir(parents=True)
+    state.path.write_text("bad")
+    assert _call_cli(records, "status") == 2
+    result = capsys.readouterr()
+    assert result.err and not result.out
+    (records / "sw-factory.yaml").write_text("project: Test\n")
+    assert _call_cli(records, "status") == 2
+    result = capsys.readouterr()
+    assert "ownership" in result.err and not result.out
+
+def test_legacy_project_keeps_handler_diagnostics(project, records, monkeypatch):
+    from swfactory import cli
+    from argparse import Namespace
+
+    (records / "sw-factory.yaml").write_text("project: Test\nbuilds: bogus\n")
+    def legacy(args):
+        return 42
+    monkeypatch.setattr(cli, "_cmd_work_set_status", legacy)
+    assert cli._dispatch(Namespace(project=records), legacy) == 42
 

@@ -167,14 +167,23 @@ Use `sw-factory session status FEA-1` to see the lead or last transfer. Use
 `--project` with the same records folder from each checkout when using separate records.
 A lead claims an unowned item with `sw-factory session acquire FEA-1 --host codex --session SESSION`.
 Use `claude` for Claude Code. Supply the actual session identifier and keep the returned
-run ID. Every later command in that session needs `SW_FACTORY_SESSION` and
+run ID. Every protected command in that session needs `SW_FACTORY_SESSION` and
 `SW_FACTORY_RUN` set to that pair. Run `sw-factory session check FEA-1` before acting.
 
 Finish with `sw-factory session release FEA-1 --note "Next step and pending decisions"`.
 Check the transfer against the branch, revisions, pending work, changes and approvals.
-A mismatch pauses the next acquisition for reconciliation. Sessions never expire.
+Only changes to the item, its approvals, pending work or target state pause the next
+acquisition. Other branches and unrelated records commits are visible for comparison.
+Inspect the differences and resolve them. To acknowledge a legitimate change, repeat
+the acquisition with `--accept-handoff PRIOR_RUN --note "What changed and why"`.
+The previous snapshot and the acknowledgment are retained. A missing target during
+crash recovery is recorded as an error. Restore the target before acquiring again.
+Sessions never expire.
 After a crash, verify all work has stopped and get the owner's confirmation before
 `sw-factory session recover FEA-1 --expected-run RUN --owner-confirmed --drained --note "Reason"`.
 A stale recovery cannot remove the new owner. Commands return JSON on success (0).
 Refusals use exit 1 and invalid input or state uses 2, with the reason on stderr.
-
+Successful session responses include `action`, `item`, `owner`, `workers`, `jobs` and
+`transfer`. An unowned item has a null owner. The latest transfer includes the previous
+owner, note, timestamp and snapshot. Acquisition returns `run` and check returns
+`identity` and any assignment. Status is available to observers without credentials.

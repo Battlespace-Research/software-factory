@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from swfactory.config import PROJECT_CONFIG, load_project_config
-from swfactory.gitutil import current_branch, ref_exists, run_git
+from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import find_project
 from swfactory.sessions import HOSTS, Refused, Session
 from swfactory.targets import target_folder, target_heads
@@ -21,6 +21,8 @@ def add_commands(commands):
         action.add_argument("id")
         action.add_argument("--project", type=Path)
         if name == "acquire":
+            action.add_argument("--accept-handoff", metavar="PRIOR_RUN")
+            action.add_argument("--note")
             action.add_argument("--host", choices=HOSTS, required=True)
             action.add_argument("--session", required=True)
         if name in ("recover", "release"):
@@ -49,7 +51,7 @@ def _snapshot(paths, item):
                 records=run_git(paths.records, "rev-parse", "HEAD") if ref_exists(paths.records, "HEAD") else None,
                 targets=targets, target_state=target_state,
                 approvals={p.name: _sha(p) for p in sorted((item.path / "approvals").glob("*.md"))},
-                changes=run_git(paths.records, "--no-optional-locks", "status", "--short"),
+                changes=run_git(item.path, "--no-optional-locks", "status", "--short", "--", "."),
                 pending=next(iter(first), ""))
 
 
@@ -63,19 +65,26 @@ def command(args):
     session = Session(paths.records, item.id)
 
     def snapshot():
-        return _snapshot(paths, item)
+        try:
+            return _snapshot(paths, item)
+        except (ValueError, GitError, OSError) as exc:
+            if args.action != "recover":
+                raise
+            return {"error": str(exc)}
 
     if args.action == "status":
         result = session.status()
     elif args.action == "acquire":
         if cfg.orchestration["verification"] == "required":
             raise Refused("cannot verify this lead directly")
-        result = session.acquire(args.host, args.session, snapshot)
+        result = session.acquire(args.host, args.session, snapshot, accept=args.accept_handoff, note=args.note)
     elif args.action == "check":
         result = session.check()
     elif args.action == "release":
         result = session.release(args.note, snapshot)
-    else:
+    elif args.action == "recover":
         result = session.recover(args.expected_run, args.owner_confirmed, args.drained, args.note, snapshot)
+    else:
+        raise ValueError("unknown session action")
     print(json.dumps(result, indent=2))
     return 0

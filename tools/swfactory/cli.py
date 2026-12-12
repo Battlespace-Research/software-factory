@@ -1255,12 +1255,12 @@ def _dispatch(args, handler):
         try:
             paths = project_from_option(project)
         except FileNotFoundError:
-            if handler == _cmd_panel_combine:
-                raise
             return handler(args)
-        cfg = load_project_config(paths.records / PROJECT_CONFIG)
-        if cfg.orchestration is not None:
-            raise ValueError("orchestration is preview-only until dispatch guards are available")
+        from swfactory.config import _read_yaml
+        raw = _read_yaml(paths.records / PROJECT_CONFIG)
+        if isinstance(raw, dict) and "orchestration" in raw:
+            load_project_config(paths.records / PROJECT_CONFIG)
+            raise ValueError("lead sessions are available, item writes need dispatch guards")
     return handler(args)
 
 

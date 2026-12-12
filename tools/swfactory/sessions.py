@@ -45,7 +45,14 @@ def _lock(path: Path):
                 if time.monotonic() >= deadline:
                     raise Refused(f"session lock busy for {path.stem}") from err
                 time.sleep(.025)
-        yield  # Closing the handle releases the OS lock on both platforms.
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _replace(path, state):
@@ -85,6 +92,12 @@ def _valid(state, item):
 
 
 class Session:
+    """Local state shared by worktrees. For transfers the CLI supplies a snapshot callable.
+
+    It runs under the item lock and returns a JSON object with the item status, target
+    revisions, approvals and pending work. A previous snapshot cannot be skipped on acquire.
+    """
+
     def __init__(self, records: Path, item: str):
         track_for_id(item)
         if not re.fullmatch(r"[A-Z]+-[0-9]+[a-z]?", item):
@@ -124,19 +137,30 @@ class Session:
         with _lock(self.path):
             return self._reply(self._read(), "status")
 
-    def acquire(self, host, session, snapshot=None):
+    def acquire(self, host, session, snapshot=None, *, accept=None, note=None):
         if host not in HOSTS or not _text(session):
             raise ValueError("expected --host codex or claude and a nonempty --session")
         with self._edit() as state:
             if state["owner"]:
                 raise Refused(f"{self.item} already has a lead")
-            if snapshot and state["history"]:
-                expected = state["history"][-1]["snapshot"]
-                if expected:
-                    current = snapshot()
-                    changed = sorted(k for k in expected.keys() | current.keys() if expected.get(k) != current.get(k))
-                    if changed:
+            if (accept is not None or note is not None) and not (_text(accept) and _text(note)):
+                raise ValueError("--accept-handoff requires the previous run ID and a nonempty --note")
+            last = state["history"][-1] if state["history"] else None
+            if accept and (not last or last["owner"]["run"] != accept):
+                raise Refused("handoff does not match the previous run")
+            if last and last["snapshot"]:
+                if not snapshot:
+                    raise Refused("inspect the previous handoff before taking ownership")
+                expected, current = last["snapshot"], snapshot()
+                # Branch and HEAD are context for the operator. A linked checkout may use a
+                # different branch, and unrelated item commits move the shared records HEAD.
+                keys = (expected.keys() | current.keys()) - {"branch", "records"}
+                changed = sorted(k for k in keys if expected.get(k) != current.get(k))
+                if changed:
+                    if not accept:
                         raise Refused("handoff changed, check " + ", ".join(changed) + " before continuing")
+                    last["accepted"] = dict(host=host, session=session, changed=changed, note=note,
+                                            at=datetime.now(timezone.utc).isoformat(), snapshot=current)
             run = uuid.uuid4().hex
             state["owner"] = dict(host=host, session=session, run=run)
             return self._reply(state, "acquire", run=run)
@@ -180,7 +204,7 @@ class Session:
     def recover(self, expected_run, owner_confirmed, drained, note, snapshot=None):
         with self._edit() as state:
             if owner_confirmed is not True or drained is not True:
-                raise Refused("confirm the owner's decision and that all work has stopped")
+                raise ValueError("confirm the owner's decision and that all work has stopped")
             if not state["owner"] or state["owner"]["run"] != expected_run:
                 raise Refused("the expected run is no longer current")
             return self._transfer(state, "recover", note, snapshot)
