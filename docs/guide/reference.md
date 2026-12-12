@@ -171,6 +171,14 @@ The approval preserves the original CHANGES verdict, document, revision, round,
 decision ID, digest and the path to `reviews/accepted/<digest>.md`. This copy
 retains the objections even when the live panel is regenerated.
 
+For code, use `gate --accept-unresolved D01` with the usual work ID and
+spot check. With orchestration, `--reviewed-commit` must match the latest task
+and round, including every target. An older PASS cannot substitute for that
+review. The gate saves the same exception fields under `## Owner exception`,
+using the commit or commit map the reviewers saw. Full verification can
+still fail. If the review or decision changes during verification, check the
+latest panel and run the gate again.
+
 For a document use `--artifact spec --revision 1` or `--artifact plan --revision 1`
 when freezing and dispatching. A Feature requires reviewer B. An Epic requires A
 and B. Include the assigned peers for each role. Use the same revision when

@@ -1,5 +1,6 @@
 """Owner decisions stay attached to the reviewed objections."""
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -8,8 +9,10 @@ import pytest
 from swfactory import cli
 from swfactory.approvals import ApprovalError, latest_approval
 from swfactory.assignments import latest
+from swfactory.gitutil import run_git
 from test_cli_roster import SHA, approve, document, review
-from test_roster import BLOCK, vote
+from test_mergegate import head, py
+from test_roster import BLOCK, PASS, vote
 
 
 def decision(work, output, artifact="spec"):
@@ -51,7 +54,9 @@ def test_approval_snapshot(review, capsys):
     assert "Exception decision: D01" in text
     assert f"Exception summary: {checksum}" in text
     assert f"Exception snapshot: reviews/accepted/{checksum}.md" in text
-    assert latest_approval(work, "spec").quote == "I approve"
+    approval = latest_approval(work, "spec")
+    assert approval.quote == "I approve"
+    assert approval.exception.decision == "D01" and approval.exception.snapshot == f"reviews/accepted/{checksum}.md"
     vote(work, latest(work, "spec"), "doc-reviewer-b", "second")
     document(work)
     assert panel.read_text(encoding="utf-8").encode() != original
@@ -181,3 +186,214 @@ def check_guidance(command, capsys):
 
 def test_decision_guidance(capsys):
     check_guidance("approve", capsys)
+
+
+def commit_records(root):
+    run_git(root, "add", "--", "sw-factory", "sw-factory.yaml", "REVIEW.md")
+    run_git(root, "commit", "-q", "-m", "Record review")
+
+
+def freeze_code(work, task="T1", number=1):
+    assert cli.main(["role", "freeze", "--host", "openai", "--author", "openai",
+                     "--item", "FEA-1", "--artifact", task, "--round", str(number),
+                     "--project", str(work.parents[2])]) == 0
+    return latest(work, task)
+
+
+def prepare_gate(repo, capsys, marker, *, beside=None, mode="changes", exit_code=0):
+    """Commit the review records after freezing the original product commit."""
+    if beside:
+        root = beside.records
+        layout = "layout: beside\nproduct_root: ../../repo\n"
+    else:
+        root = repo
+        layout = ""
+        run_git(repo, "switch", "-q", "-c", "sw-factory/FEA-1-demo")
+    work = root / "sw-factory/work/FEA-1-demo"
+    work.mkdir(exist_ok=True, parents=True)
+    verify = py(f"from pathlib import Path; Path('{marker.as_posix()}').touch(); raise SystemExit({exit_code})")
+    orchestration = "" if mode == "legacy" else "orchestration: {}\n"
+    (root / "sw-factory.yaml").write_text(
+        f"project: Test\n{layout}approvers: [Alice]\nreview:\n  max_rounds: 1\n"
+        f"verify:\n  quick: q\n  full: {json.dumps(verify)}\n{orchestration}", encoding="utf-8")
+    (root / "REVIEW.md").write_text("""---
+lenses: [correctness]
+tracks:
+  fix: [correctness]
+  feature: [correctness]
+  epic: [correctness]
+---
+## Lens: correctness
+- Check the result.
+""")
+    commit_records(root)
+    args = ["gate", "FEA-1", "--spot-check", "checked", "--project", str(root)]
+    if mode == "legacy":
+        return work, args + ["--reviewed-commit", head(repo)], head(repo)
+    row = freeze_code(work)
+    vote(work, row, data=BLOCK if mode == "changes" else PASS)
+    capsys.readouterr()
+    assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == int(mode == "changes")
+    output = capsys.readouterr().out
+    if mode == "changes":
+        assert "reviews/disposition-T1-r1.md" in output
+        decision(work, output, "T1")
+    commit_records(root)
+    return work, args, row["identity"]
+
+
+ACCEPT = ["--accept-unresolved", "D01"]
+
+
+@pytest.mark.parametrize("mode", ["legacy", "pass"])
+def test_unsupported_gate(git_repo, capsys, tmp_path, mode):
+    marker = tmp_path / "verified"
+    work, args, _ = prepare_gate(git_repo, capsys, marker, mode=mode)
+    assert cli.main(args + ACCEPT) != 0
+    assert "--accept-unresolved" in capsys.readouterr().err
+    assert not marker.exists() and not (work / "merge-gate.md").exists()
+    assert cli.main(args) == 0
+    assert marker.exists() and "Exception" not in (work / "merge-gate.md").read_text(encoding="utf-8")
+
+
+def test_gate_help(capsys):
+    check_guidance("gate", capsys)
+
+
+@pytest.mark.parametrize("multi,exit_code", [(False, 0), (True, 0), (False, 7)])
+def test_gate_decision(request, git_repo, tmp_path, capsys, multi, exit_code):
+    beside = request.getfixturevalue("beside_project") if multi else None
+    marker = tmp_path / "verified"
+    work, args, identity = prepare_gate(git_repo, capsys, marker, beside=beside, exit_code=exit_code)
+    expected = f".@{head(git_repo)}, plugins/radio@{head(beside.radio)}" if multi else identity
+    assert identity == expected
+    assert cli.main(args) != 0
+    assert cli.main(args + ACCEPT + ["--reviewed-commit", "a" * 40]) != 0
+    assert not marker.exists()
+    panel = work / "reviews/T1-r1-panel.md"
+    data = panel.read_text(encoding="utf-8").encode()
+    checksum = hashlib.sha256(data).hexdigest()
+    archive = f"reviews/accepted/{checksum}.md"
+    assert cli.main(args + ACCEPT + ["--reviewed-commit", identity]) == int(bool(exit_code))
+    assert marker.exists()
+    saved = (work / "merge-gate.md").read_text(encoding="utf-8")
+    assert saved.startswith("GATE: FAIL" if exit_code else "GATE: PASS")
+    assert saved.split("## Owner exception\n")[1].splitlines() == [
+        "Exception verdict: CHANGES", "Exception artifact: T1", f"Exception identity: {identity}",
+        "Exception round: 1", "Exception decision: D01", f"Exception summary: {checksum}",
+        f"Exception snapshot: {archive}"]
+    if multi:
+        vote(work, latest(work, "T1"), data=PASS)
+        assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) in (0, 1)
+        assert panel.read_text(encoding="utf-8").encode() != data
+    else:
+        # The records commit advanced the in-project branch. The old round cannot combine again.
+        assert head(git_repo) != identity
+        panel.unlink()
+    assert b"omission" in data and (work / archive).read_bytes() == data
+
+
+@pytest.mark.parametrize("change", ["task", "round", "identity", "policy", "vote", "receipt",
+                                    "summary", "targets", "decision", "disposition"])
+def test_gate_recheck(git_repo, tmp_path, capsys, monkeypatch, change):
+    from swfactory.assignments import digest
+
+    marker = tmp_path / "verified"
+    work, args, _ = prepare_gate(git_repo, capsys, marker)
+    report = work / "merge-gate.md"
+    report.write_text("earlier report")
+    commit_records(git_repo)
+    run = cli.run_gate
+    changed = []
+
+    def verify(*a, **kw):
+        result = run(*a, **kw)
+        assert result.ok and marker.exists()
+        if change == "task":
+            freeze_code(work, task="T2")
+        elif change == "round":
+            freeze_code(work, number=2)
+        elif change == "identity":
+            path = work / "assignments/T1/r1.json"
+            row = json.loads(path.read_text())
+            row["identity"] = head(git_repo)
+            del row["digest"]
+            row["digest"] = digest(row)
+            path.write_text(json.dumps(row))
+        elif change == "targets":
+            (work / "targets.yaml").write_text("- path: .\n  base: main\n  branch: changed\n  start: " + SHA)
+        else:
+            path = {"policy": git_repo / "REVIEW.md", "decision": work / "decisions.md",
+                    "disposition": work / "reviews/disposition-T1-r1.md",
+                    "vote": work / "reviews/T1-r1-correctness.md",
+                    "receipt": work / "assignments/T1/reports/r1-lens-correctness--primary.json",
+                    "summary": work / "reviews/T1-r1-panel.md"}[change]
+            content = path.read_bytes()
+            path.write_bytes(content.replace(b"accepted risk", b"other reason") if change == "decision"
+                             else content + b"!")
+        changed.append(change)
+        return result
+
+    monkeypatch.setattr(cli, "run_gate", verify)
+    assert cli.main(args + ACCEPT) != 0
+    assert changed == [change]
+    assert report.read_text() == "earlier report"
+
+
+def test_gate_decision_refusals(git_repo, tmp_path, capsys):
+    marker = tmp_path / "verified"
+    work, args, _ = prepare_gate(git_repo, capsys, marker)
+    d = work / "decisions.md"
+    disposition = work / "reviews/disposition-T1-r1.md"
+    original, reason = d.read_text(), disposition.read_text()
+    for line in ("", original * 2, original.replace("accepted risk", ""),
+                 original.replace("T1 r1", "T1 r2"), original.replace("Alice: ", "Alice: cancel "),
+                 original + "| D04 | date | Alice: withdraw | reason | D03, D01 |\n"):
+        d.write_text(line)
+        commit_records(git_repo)
+        assert cli.main(args + ACCEPT) != 0 and not marker.exists()
+    d.write_text(original)
+    for text in (" ", None):
+        if text is None:
+            disposition.unlink()
+        else:
+            disposition.write_text(text)
+        commit_records(git_repo)
+        assert cli.main(args + ACCEPT) != 0 and not marker.exists()
+    disposition.write_text(reason)
+    freeze_code(work, number=2)
+    commit_records(git_repo)
+    assert cli.main(args + ACCEPT) != 0 and not marker.exists()
+    assert "INCOMPLETE" in capsys.readouterr().err
+    assert not (work / "merge-gate.md").exists()
+
+
+def test_prior_round_decision(review, capsys):
+    work, _ = reviewed(review, capsys)
+    assert cli.main(["role", "freeze", "--item", "FEA-9", "--artifact", "spec", "--round", "2",
+                     "--host", "openai", "--author", "openai", "--revision", "1",
+                     "--project", str(work)]) == 0
+    assert approve(work, *ACCEPT) != 0
+    assert "INCOMPLETE" in capsys.readouterr().err
+    row = latest(work, "spec")
+    for role, peers in row["roster"].items():
+        for peer in peers:
+            vote(work, row, role, peer["id"], BLOCK)
+    assert cli.main(["panel", "combine", str(work), "--document", "spec", "--revision", "1", "--round", "2"]) == 1
+    (work / "reviews/disposition-spec-r2.md").write_text("Deferred")
+    assert approve(work, *ACCEPT) != 0
+    assert "exact panel" in capsys.readouterr().err
+    assert not (work / "approvals/spec-rev1.md").exists()
+
+
+def test_gate_decision_previous_round(beside_project, tmp_path, capsys):
+    marker = tmp_path / "verified"
+    work, args, _ = prepare_gate(beside_project.product, capsys, marker, beside=beside_project)
+    row = freeze_code(work, number=2)
+    vote(work, row, data=BLOCK)
+    assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "2"]) == 1
+    (work / "reviews/disposition-T1-r2.md").write_text("Deferred")
+    commit_records(beside_project.records)
+    assert cli.main(args + ACCEPT) != 0 and not marker.exists()
+    assert "exact panel" in capsys.readouterr().err
+    assert not (work / "merge-gate.md").exists()

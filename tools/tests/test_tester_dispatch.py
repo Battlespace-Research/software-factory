@@ -104,7 +104,7 @@ def test_full_gate_retains_failed_run_for_assessment(tester, monkeypatch):
     from swfactory.gitutil import run_git
 
     head = run_git(tester.root, "rev-parse", "HEAD")
-    monkeypatch.setattr(cli, "_reviewed_task", lambda *args: (head, "frozen"))
+    monkeypatch.setattr(cli, "_reviewed_task", lambda *args: SimpleNamespace(identity=head, exception=None))
     command = "python -c \"print('FAILED first'); print('FAILED second'); raise SystemExit(7)\""
 
     def gate(repo, cfg, item, reviewed, spot, **options):

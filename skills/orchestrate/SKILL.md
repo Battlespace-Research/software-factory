@@ -133,6 +133,14 @@ The approval preserves the original CHANGES verdict, document, revision, round,
 decision ID, digest and the path to `reviews/accepted/<digest>.md`. This copy
 retains the objections even when the live panel is regenerated.
 
+For code, use `gate --accept-unresolved D01` with the usual work ID and
+spot check. With orchestration, `--reviewed-commit` must match the latest task
+and round, including every target. An older PASS cannot substitute for that
+review. The gate saves the same exception fields under `## Owner exception`,
+using the commit or commit map the reviewers saw. Full verification can
+still fail. If the review or decision changes during verification, check the
+latest panel and run the gate again.
+
 For a project with an `orchestration` mapping use these document checks in addition
 to the ordinary owner checkpoint. Projects without the mapping keep the procedure below.
 

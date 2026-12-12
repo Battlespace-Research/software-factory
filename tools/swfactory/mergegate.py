@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from swfactory.config import ProjectConfig
+from swfactory.review_exception import ExceptionRecord
 from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import ProjectPaths
 from swfactory.panel import format_target_commits, parse_target_commits
@@ -75,6 +76,7 @@ class GateReport:
     checks: list[GateCheck]
     ok: bool
     commit: str = ""
+    exception: ExceptionRecord | None = None
 
 
 # --------------------------------------------------------------------------- the base branch
@@ -794,6 +796,8 @@ def render_gate_report(report: GateReport) -> str:
         head = f"- {check.name}: {'ok' if check.ok else 'FAIL'}"
         lines.append(f"{head} {_DASH} {first.rstrip()}" if first.strip() else head)
         lines.extend(f"  {line}".rstrip() for line in more)
+    if report.exception:
+        lines.extend(["", "## Owner exception", *report.exception.lines()])
     return "\n".join(lines) + "\n"
 
 

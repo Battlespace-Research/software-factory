@@ -1,4 +1,4 @@
-"""Opt-in document checkpoints and the common saved-panel check."""
+"""Opt-in document checkpoints."""
 from __future__ import annotations
 
 import hashlib
@@ -8,10 +8,9 @@ from pathlib import Path
 from swfactory.assignments import read_round
 from swfactory.review_exception import ReviewCheck, check_panel
 from swfactory.document_revision import parse_revision
-from swfactory.panel import PanelResult
 from swfactory.roster import aggregate
 from swfactory.tracks import track_for_id
-from swfactory.verdict import DEFAULT_NIT_CAP, panel_path
+from swfactory.verdict import DEFAULT_NIT_CAP
 
 
 def document_roles(work: Path) -> list[str]:
@@ -48,23 +47,6 @@ def _panel(work, row, revision, nit_cap):
         raise ValueError(f"stale {artifact} revision or content. Check Status: rev {revision} and start a fresh round")
     result, summary = aggregate(work, row, document_roles(work), nit_cap=nit_cap)
     return row, result, summary
-
-
-def require_saved(work: Path, row: dict, result: PanelResult, summary: str,
-                  max_rounds: int, accepted: bool) -> PanelResult:
-    """accepted means the caller verified explicit owner acceptance for this round."""
-    artifact, number = row["artifact"], row["round"]
-    saved = panel_path(work, artifact, number)
-    if result.verdict == "INCOMPLETE":
-        raise ValueError(f"{artifact} panel is INCOMPLETE")
-    if not saved.is_file() or saved.read_text(encoding="utf-8") != summary:
-        raise ValueError(f"missing or stale panel {saved.name}")
-    if result.verdict == "CHANGES":
-        disposition = saved.with_name(f"disposition-{artifact}-r{number}.md")
-        if not (number >= max_rounds and accepted and disposition.is_file()
-                and disposition.read_text(encoding="utf-8").strip()):
-            raise ValueError(f"{artifact} CHANGES requires last-round disposition and explicit owner acceptance")
-    return result
 
 
 def require_document(work: Path, row: dict, revision: str, cfg, *,

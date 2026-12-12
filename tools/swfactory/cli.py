@@ -655,20 +655,13 @@ def _reviewed_task(args, paths, item):
             raise ValueError("orchestration changed during the gate")
         row = latest_code(item.path)
         cap, roles, off = _code_inputs(item.path, cfg, row)
-        result = require_code(item.path, roles, cfg.max_rounds, args.reviewed_commit, nit_cap=cap,
-                              not_run=off, accepted=assignments.accepted(item.path, cfg, row, args.accept_unresolved))
-        from swfactory.verdict import panel_path
-        from hashlib import sha256
-
-        saved = panel_path(item.path, row["artifact"], row["round"])
+        check = require_code(item.path, cfg, row, roles, args.reviewed_commit, nit_cap=cap,
+                             not_run=off, decision=args.accept_unresolved)
         targets = read_targets(item.path)
-        if targets or "@" in result.commit:
-            expected = {target.path for target in targets}
-            if set(parse_target_commits(result.commit)) != expected:
+        if targets or "@" in check.identity:
+            if set(parse_target_commits(check.identity)) != {target.path for target in targets}:
                 raise ValueError("target list differs from the reviewed assignment")
-        digest = assignments.digest(dict(assignment=row["digest"], summary=sha256(saved.read_bytes()).hexdigest(),
-                                         targets=[vars(target) for target in targets]))
-        return result.commit, digest
+        return check
     except (ValueError, OSError, GitError) as err:
         raise Refused(f"gate needs a current task panel: {err}") from err
 
@@ -681,7 +674,10 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
         if cfg.orchestration is not None:
-            reviewed, assignment_digest = _reviewed_task(args, paths, item)
+            check = _reviewed_task(args, paths, item)
+            reviewed = check.identity
+        elif args.accept_unresolved is not None:
+            raise Refused("--accept-unresolved requires orchestration and final-round CHANGES")
         if reviewed is None:
             reviewed = latest_reviewed_commit(item.path, cfg.max_rounds)
             if reviewed is None:  # exit 1, like a failed gate: the work is not ready to merge
@@ -710,11 +706,16 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         else:
             report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
         with args.gate_job.publish() if hasattr(args, "gate_job") else contextlib.nullcontext():
-            if cfg.orchestration is not None and _reviewed_task(args, paths, item) != (reviewed, assignment_digest):
-                raise Refused("review changed while the gate ran")
-            if cfg.orchestration is not None and not hasattr(args, "gate_job"):
-                session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
             if cfg.orchestration is not None:
+                if not hasattr(args, "gate_job"):
+                    session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
+                if _reviewed_task(args, paths, item) != check:
+                    raise Refused("review changed while the gate ran")
+                if check.exception:
+                    check.archive(item.path)
+                    if _reviewed_task(args, paths, item) != check:
+                        raise Refused("review changed while saving the owner exception")
+                    report.exception = check.exception
                 owner = args.gate_job.session if hasattr(args, "gate_job") else None
                 session_cli.record_lead(paths, item, args, owner, "gate_publish")
             path = write_gate_report(item.path, report)
@@ -1230,10 +1231,10 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument(
         "--reviewed-commit",
         metavar="SHA",
-        help="the commit the panel passed (default: the commit of the newest panel summary of the work item that "
-        "passed, or that ended the last allowed round with its disposition written)",
+        help="with orchestration, must match the latest task and round, even if an earlier panel passed. "
+        "Otherwise defaults to the newest passing panel or final round with a disposition.",
     )
-    gate.add_argument("--accept-unresolved", metavar="DECISION", help="owner acceptance of final CHANGES")
+    gate.add_argument("--accept-unresolved", metavar="DECISION", help=EXCEPTION_HELP)
     gate.add_argument("--milestone", type=int, metavar="N",
                       help="capture failed Epic milestone verification as gate-mN (default final gate)")
     gate.add_argument("--no-verify", action="store_true", help="skip the full verify command (reported as skipped)")

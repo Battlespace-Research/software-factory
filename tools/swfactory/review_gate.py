@@ -4,8 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from swfactory.assignments import latest, same_revision
-from swfactory.document_panel import require_saved
-from swfactory.panel import PanelResult, _task_order
+from swfactory.review_exception import ReviewCheck, check_panel
+from swfactory.panel import _task_order
 from swfactory.roster import aggregate
 from swfactory.verdict import DEFAULT_NIT_CAP
 
@@ -22,11 +22,10 @@ def latest_code(work: Path) -> dict:
     return row
 
 
-def require_code(work: Path, roles: list[str], max_rounds: int, reviewed_commit: str | None = None,
-                 *, nit_cap=DEFAULT_NIT_CAP, not_run=None, accepted=False) -> PanelResult:
-    """Return the authoritative commit or complete target map for the existing merge gate."""
-    row = latest_code(work)
+def require_code(work: Path, cfg, row: dict, roles: list[str], reviewed_commit: str | None = None,
+                 *, nit_cap=DEFAULT_NIT_CAP, not_run=None, decision=None) -> ReviewCheck:
+    """Validate the selected assignment, its saved summary and any owner decision together."""
     if reviewed_commit is not None and not same_revision(reviewed_commit, row["identity"]):
         raise ValueError("--reviewed-commit differs from the current assignment")
     result, summary = aggregate(work, row, roles, nit_cap=nit_cap, not_run=not_run)
-    return require_saved(work, row, result, summary, max_rounds, accepted)
+    return check_panel(work, cfg, row, result, summary, decision)
