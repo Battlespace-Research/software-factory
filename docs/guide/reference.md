@@ -365,7 +365,11 @@ sw-factory session end FEA-1 --assignment T1:r1:tester:tester-1
 
 On a failed check include `RESULT: FAIL`, a separate `EXIT CODE: 7` line using
 the actual nonzero code, the original command output and each failed ID in
-the tester reply. If the worker stops without a reply, finish with `--failed`
+the tester reply. Repeat the code and output for each failed command. Use the
+first nonzero exit code for assessment. The original report retains every code.
+If validation fails, correct a native reply before finishing or close it with
+`--failed`. A malformed command reply is kept at the reported temporary path
+for diagnosis and cannot count as a valid result. If the worker stops without a reply, finish with `--failed`
 in place of `--reply`. End the job after it stops. An active job blocks release.
 
 ## Independent failure assessment
@@ -420,7 +424,9 @@ A failed full gate automatically captures all failed commands in one attempt
 and prints the log path, first nonzero exit code and complete ID list. For
 distinct command groups keep the supplied ID prefix such as `group1::test_a`.
 The log retains each group's target names, output and exit code. A failed
-Epic gate uses the milestone of the latest reviewed task, for example `gate-m1`.
+Epic milestone run with `--milestone 1` uses `gate-m1`. Supply the number
+of the latest reviewed milestone for a full run with failure assessment.
+Omit the option for the final gate, including the final merge of an Epic.
 When no individual IDs appear the stage is `acceptance` or `verify-full`.
 Use the actual report or log in the request. Request assessment before
 retrying. A newer failed attempt supersedes the earlier one.

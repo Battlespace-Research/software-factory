@@ -13,6 +13,8 @@ from swfactory.evidence import Observation
 
 @pytest.fixture
 def tester(tmp_path, monkeypatch):
+    import tempfile
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     root = tmp_path / "demo"
     work = root / "sw-factory/work/FEA-1-sample"
     (work / "reviews").mkdir(parents=True)
@@ -146,6 +148,13 @@ def test_native_tester_is_a_guarded_job(tester, mode):
     reply = tester.root.parent / "reply.md"
     reply.write_text("RESULT: PASS\nobserved marker")
     assert command(*native, "finish", "--session", "other", "--reply", str(reply)) == 1
+    reply.write_text("RESULT: FAIL\nFAILED test_missing_status\n")
+    assert command(*native, "finish", "--reply", str(reply)) == 1
+    assert not (tester.work / "reviews/T2-tester-1.md").exists()
+    if mode == "report":
+        record = tester.work / "assignments/T2/r1/tester--tester-1/attempt-1.json"
+        assert json.loads(record.read_bytes())["status"] == "open"
+    reply.write_text("RESULT: PASS\nobserved marker")
     assert command(*native, "finish", "--reply", str(reply)) == 0
     assert command("session", "end", "FEA-1", "--assignment", key) == 0
     assert command("session", "release", "FEA-1", "--note", "complete") == 0
@@ -156,10 +165,14 @@ def test_native_tester_is_a_guarded_job(tester, mode):
         assert record["session"] == "tester" and record["run"] and record["allowed"]
 
 
-def test_failed_tester_needs_actual_exit_code(tester):
+def test_failed_tester_needs_actual_exit_code(tester, capsys):
     tester.text = "RESULT: FAIL\nFAILED test_a\n"
     assert tester.run() == 1
     assert not (tester.work / "checks/T1-acceptance-1.json").exists()
+    retained, = tester.root.parent.glob("rejected-tester-*.md")
+    assert retained.read_text() == tester.text and str(retained) in capsys.readouterr().err
+    attempt, = tester.work.glob("assignments/T1/r1/tester--*/attempt-1.json")
+    assert json.loads(attempt.read_bytes())["status"] == "failed"
 
 
 def test_each_failed_gate_command_remains_assessable(tester, monkeypatch):
@@ -201,9 +214,32 @@ def test_failed_milestone_uses_its_own_capture(tester, monkeypatch):
 
     monkeypatch.setattr(review_gate, "latest_code", lambda _: {"artifact": "M2-T1"})
     item = SimpleNamespace(id="EPIC-2", track="epic", path=tester.work)
-    checks = gate_capture.FailedChecks(find_project(tester.root), item)
+    checks = gate_capture.FailedChecks(find_project(tester.root), item, milestone=2)
     checks.collect(3, b"build step crashed")
     checks.publish()
     capture = json.loads((tester.work / "checks/gate-m2-full-1.json").read_bytes())
     assert capture["task"] == "gate-m2" and capture["failed"] == ["verify-full"]
     assert not (tester.work / "checks/gate-full-1.json").exists()
+
+
+def test_two_failed_tester_commands_keep_both_outputs(tester):
+    tester.text = ("RESULT: FAIL\nEXIT CODE: 0\npreparation succeeded\n"
+                   "EXIT CODE: 7\nFAILED test_first\nEXIT CODE: 2\nFAILED test_second\n")
+    assert tester.run() == 0
+    assert tester.out.read_text() == tester.text
+    capture = json.loads((tester.work / "checks/T1-acceptance-1.json").read_bytes())
+    assert capture["exit_code"] == 7 and capture["failed"] == ["test_first", "test_second"]
+
+
+@pytest.mark.parametrize("task", ["M2-T1", "T2"])
+def test_final_epic_gate_is_distinct_from_milestones(tester, monkeypatch, task):
+    from swfactory import gate_capture, review_gate
+    from swfactory.locate import find_project
+    monkeypatch.setattr(review_gate, "latest_code", lambda _: {"artifact": task})
+    item = SimpleNamespace(id="EPIC-2", track="epic", path=tester.work)
+    checks = gate_capture.FailedChecks(find_project(tester.root), item)
+    checks.collect(3, b"build step crashed")
+    checks.publish()
+    assert (tester.work / "checks/gate-full-1.json").exists()
+    with pytest.raises(sessions.Refused, match="milestone"):
+        gate_capture.FailedChecks(find_project(tester.root), item, milestone=3)

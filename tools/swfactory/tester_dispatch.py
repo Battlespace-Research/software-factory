@@ -59,25 +59,32 @@ def _binding(paths, item, args, output, owned):
                 failure_review=settings.get("failure_review"))
 
 
-def _publish(paths, item, output, data, snap, stem):
+def _validate_report(item, data, snap, stem):
+    """Validate before closing the evidence attempt so a native reply can still be corrected."""
     lines = data.decode("utf-8-sig").splitlines()
     if not lines or lines[0] not in ("RESULT: PASS", "RESULT: FAIL", "RESULT: INCOMPLETE"):
         raise Refused("expected RESULT: PASS, FAIL or INCOMPLETE on the first line")
     failed_check = lines[0] == "RESULT: FAIL" and snap["failure_review"]
     if failed_check:
         codes = [int(m[1]) for line in lines if (m := re.fullmatch(r"EXIT CODE:\s*(-?\d+)", line))]
-        if len(codes) != 1 or not codes[0] or not any(line.strip() and not line.startswith(
+        status = next((code for code in codes if code), None)
+        if status is None or not any(line.strip() and not line.startswith(
                 ("EXIT CODE:", "<!-- factory:")) for line in lines[1:]):
             raise Refused("the failed tester reply needs the original nonzero EXIT CODE and command output")
         if assessments.capture_path(item.path, stem).exists():
             raise Refused("this acceptance attempt is already captured")
+        return status
+    return None
+
+
+def _publish(paths, item, output, data, snap, stem, status):
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("xb") as report:
         report.write(data)
-    if failed_check:
+    if status is not None:
         failed = assessments.failure_ids(data) or ["acceptance"]
         assessments.save_capture(paths.records, item, stem, output.relative_to(paths.records).as_posix(),
-                                 codes[0], failed, snap["commits"], snap["changes"])
+                                 status, failed, snap["commits"], snap["changes"])
 
 
 def run_tester(args, paths, item, session, invoke, sandbox_check):
@@ -92,7 +99,7 @@ def run_tester(args, paths, item, session, invoke, sandbox_check):
     prompt = session_cli.validate_brief(paths, args.prompt).read_text(encoding="utf-8-sig")
     prompt += ("\nReturn the complete report in your final reply. Do not write a report in the project."
                " Start with RESULT: PASS, RESULT: FAIL or RESULT: INCOMPLETE on its own line."
-               " If failing, include EXIT CODE: N on its own line with the actual shell exit code."
+               " For each failed command include EXIT CODE: N on its own line with its actual shell exit code."
                " Copy the original check output verbatim and include a FAILED test_or_stage_id line for each failure.\n")
     output = session_cli._destination(work, f"{task}-tester-{args.attempt}.md")
     if output != args.out.resolve():
@@ -141,13 +148,20 @@ def run_tester(args, paths, item, session, invoke, sandbox_check):
                 if result.observation and result.observation.session and result.observation.session == actor["session"]:
                     raise Refused("the tester must use a separate session")
                 data = result_file.read_bytes()
+                try:
+                    status = _validate_report(item, data, snap, stem)
+                except (Refused, UnicodeError) as exc:
+                    # Keep the untouched reply for diagnosis. It cannot count as a tester result.
+                    with tempfile.NamedTemporaryFile(prefix="rejected-tester-", suffix=".md", delete=False) as saved:
+                        saved.write(data)
+                    raise Refused(f"{exc}. Rejected reply retained at {saved.name}") from exc
                 if ctx:
                     saved = evidence.finish(work, ctx, lead=lead_sample(), observation=result.observation, output=data)
                     closed = True
                     if not saved["allowed"]:
                         raise Refused("tester evidence conflicts with the assignment")
                     print(f"Execution evidence {saved['status']} ({saved['source']})")
-                _publish(paths, item, output, data, snap, stem)
+                _publish(paths, item, output, data, snap, stem, status)
         finally:
             if ctx and not closed:
                 try:
@@ -225,6 +239,8 @@ def native_evidence(args, paths, item, lead, binding):
             if bool(args.reply) == args.failed:
                 raise Refused("finish needs either an external --reply or --failed")
             data = None if args.failed else session_cli.validate_brief(paths, args.reply).read_bytes()
+            if data is not None:
+                status = _validate_report(item, data, binding, binding["stem"])
             session_cli.claim_native_session(work, row, "tester", reviewer, args.session)
             if mode == "report":
                 result = evidence.finish(work, context(prior["token"]), metadata=meta, output=data,
@@ -232,7 +248,7 @@ def native_evidence(args, paths, item, lead, binding):
                 if not args.failed and not result["allowed"]:
                     raise Refused("native tester evidence does not match the assignment")
             if data is not None:
-                _publish(paths, item, output, data, binding, binding["stem"])
+                _publish(paths, item, output, data, binding, binding["stem"], status)
             record = dict(prior, status="failed" if args.failed else "complete",
                           output_sha256=hashlib.sha256(data).hexdigest() if data is not None else None)
             assessments.write(receipt, record, replace=True)

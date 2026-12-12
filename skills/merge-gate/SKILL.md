@@ -108,7 +108,9 @@ Then wait. When the owner says it is merged, check it: `git fetch origin` (if th
 
 If `orchestration.failure_review` is configured, retain the gate's FAIL and the
 unmodified verification output. The gate automatically captures every failed
-command in a single attempt, using the latest task's milestone for an Epic.
+command in a single attempt. For an actual Epic milestone verification with
+failure assessment, add `--milestone N` to the gate command, matching the
+latest reviewed task. Omit it for the final gate and for cited results.
 Use the reported path, attempt, first failing exit code and complete ID list
 with any group prefixes. Never repeat verification just to capture it. Ask the lead to assess the failed attempt before
 deciding what to do. Identify the saved implementation assignment for the tested

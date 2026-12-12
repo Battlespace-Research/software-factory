@@ -27,18 +27,20 @@ def _failure_log(failed, commits):
 
 
 class FailedChecks:
-    def __init__(self, paths, item):
+    def __init__(self, paths, item, *, milestone=None):
         self.paths = paths
         self.item = item
         self.before = self._snapshot()
         self.failed = []
         self.task = "gate"
-        if item.track == "epic":
+        if milestone is not None:
+            if item.track != "epic" or milestone < 1:
+                raise Refused("--milestone requires an Epic and a positive milestone number")
             from swfactory.review_gate import latest_code
             task = latest_code(item.path)["artifact"]
             match = re.fullmatch(r"M([1-9]\d*)-T[1-9]\d*[a-z]?", task)
-            if not match:
-                raise Refused("identify the Epic milestone before verification")
+            if not match or int(match[1]) != milestone:
+                raise Refused("milestone must match the latest reviewed task")
             self.task = "gate-m" + match[1]
 
     def _snapshot(self):

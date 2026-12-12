@@ -694,9 +694,12 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         verified = (args.verified_by, args.verified_at) if args.verified_by is not None else None
         options = {"run_verify": not args.no_verify, "builds_approved": args.builds_approved, "verified": verified}
         failures = None
+        if args.milestone is not None and (not (cfg.orchestration or {}).get("failure_review")
+                                           or args.no_verify or verified):
+            raise Refused("--milestone needs a full verification run with failure assessment enabled")
         if (cfg.orchestration or {}).get("failure_review") and not args.no_verify and not verified:
             from swfactory.gate_capture import FailedChecks
-            failures = FailedChecks(paths, item)
+            failures = FailedChecks(paths, item, milestone=args.milestone)
             options["capture"] = failures.collect
         if cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed):
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
@@ -1227,6 +1230,8 @@ def build_parser() -> argparse.ArgumentParser:
         "passed, or that ended the last allowed round with its disposition written)",
     )
     gate.add_argument("--accept-unresolved", metavar="DECISION", help="owner acceptance of final CHANGES")
+    gate.add_argument("--milestone", type=int, metavar="N",
+                      help="capture failed Epic milestone verification as gate-mN (default final gate)")
     gate.add_argument("--no-verify", action="store_true", help="skip the full verify command (reported as skipped)")
     gate.add_argument(
         "--verified-by",
