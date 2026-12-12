@@ -125,14 +125,22 @@ Leave out `orchestration` to keep the original workflow. Even an empty mapping o
 An opted-in project can dispatch code reviewers with or without ownership.
 Run other roles from the lead session. Render prompts to separate files outside
 the product and records folders. Keep reviewers independent.
-Document approval and the merge gate still require additional checks.
+Document approval and the merge gate are disabled at this step. Keep verification
+off until the evidence checks are available. Prompt rendering enforces external
+staging. Dispatch also refuses any brief inside the item's reviews folder.
 
 Use `sw-factory role freeze --item FEA-1 --artifact T2 --round 1 --host openai --author openai`
 to save the required categories and reviewers before assigning work. Supply
 `--surface`, `--last-task` and `--start COMMIT` when the review rules call for them.
 A lead's first `role run` can also freeze a round. Run each due reviewer separately.
 Combine results with `sw-factory panel combine WORK_FOLDER --task T2 --round 1`.
-Exit 2 means incomplete or invalid input, 1 means changes and 0 means pass.
+Check the verdict line. Exit 2 means incomplete or invalid input. Exit 1 with
+CHANGES means the review requires changes. A refused action also exits 1 and
+prints a diagnostic without a verdict. Exit 0 means pass.
+Receipts live in `assignments/<artifact>/reports/` and earlier attempts in
+its `archive/` folder. The operating system releases each slot lock on exit.
+After a crash, follow session recovery and start a new attempt. The separate
+`r<N>/<role>--<reviewer>/` folders are reserved for execution evidence.
 Re-running one vote archives its earlier attempt and removes its credit.
 A missing peer takes precedence over objections. A reviewer assigned only to the
 first round must resolve any blocking findings before leaving the review.

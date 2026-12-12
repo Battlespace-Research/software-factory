@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from swfactory import cli, session_cli
-from swfactory.assignments import code_identity, latest
+from swfactory.assignments import latest
 
 
 SHA = "a" * 40
@@ -112,4 +112,57 @@ def test_compare_complete_maps():
     assert same_revision("a@1, b@2", "b@2,a@1")
     assert not same_revision("a@1, b@2", "b@2,a@1,a@1")
     assert not same_revision("a@1, b@2", "b@3,a@1")
+
+
+def test_report_refused_before_evidence_is_available(review, capsys):
+    work, invoke, calls = review
+    cfg = work.parents[2] / "sw-factory.yaml"
+    cfg.write_text(cfg.read_text().replace("orchestration:\n", "orchestration:\n  verification: report\n"))
+    assert invoke() == 2
+    assert "verification" in capsys.readouterr().err
+    assert not (work / "assignments").exists() and not calls
+
+
+def test_approved_model_change_keeps_pending_findings(review):
+    from swfactory.roster import aggregate
+    from test_roster import BLOCK, CODE, FIXED, vote
+
+    work, _, _ = review
+    def freeze(number, *extra):
+        return cli.main(["role", "freeze", "--item", "FEA-9", "--artifact", "T1", "--round", str(number),
+                         "--host", "openai", "--author", "openai", "--project", str(work), *extra])
+
+    assert freeze(1) == 0
+    old = latest(work, "T1")
+    vote(work, old)
+    vote(work, old, CODE, "second", BLOCK)
+    cfg = work.parents[2] / "sw-factory.yaml"
+    cfg.write_text(cfg.read_text().replace("extra-reviewer", "new-reviewer"))
+    (work / "decisions.md").write_text("| D2 | today | Alice: change second | new model | |\n")
+    assert freeze(2, "--decision", "D2") == 0
+    row = latest(work, "T1")
+    assert row["change"]["new"][CODE][1]["model"] == "new-reviewer"
+    vote(work, row)
+    vote(work, row, CODE, "second")
+    assert aggregate(work, row, [CODE])[0].verdict == "CHANGES"
+    vote(work, row, CODE, "second", FIXED)
+    assert aggregate(work, row, [CODE])[0].verdict == "PASS"
+
+
+def test_real_git_freeze_without_a_target_map(tmp_path, monkeypatch):
+    from swfactory.gitutil import run_git
+
+    monkeypatch.delenv("FACTORY_HOME", raising=False)
+    run_git(tmp_path, "init", "-q")
+    run_git(tmp_path, "-c", "user.name=Example", "-c", "user.email=test@example.org",
+            "commit", "--allow-empty", "-qm", "Code")
+    head = run_git(tmp_path, "rev-parse", "HEAD")
+    work = tmp_path / "sw-factory/work/FEA-2-example"
+    work.mkdir(parents=True)
+    (tmp_path / "sw-factory.yaml").write_text("project: Demo\norchestration: {}\n")
+    (tmp_path / "REVIEW.md").write_text(
+        "---\nlenses: [correctness]\ntracks:\n  feature: [correctness]\n---\n## Lens: correctness\n- Test\n")
+    assert cli.main(["role", "freeze", "--item", "FEA-2", "--artifact", "T1", "--round", "1", "--host",
+                     "openai", "--author", "openai", "--project", str(work)]) == 0
+    assert latest(work, "T1")["identity"] == head
 

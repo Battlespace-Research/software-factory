@@ -474,6 +474,7 @@ def test_all_mutations_refuse_without_current_lead(records, project, owned, stal
         "approve FEA-1 plan --rev 1 --approver Name --commit abc --quote test",
         "target start FEA-1 .", "target finish FEA-1 .", "target check FEA-1 . --fix",
         "gate FEA-1 --spot-check test",
+        "role freeze --item FEA-1 --artifact T1 --round 1 --host openai",
         "role run lens-correctness --item FEA-1 --artifact T1 --round 1 --host openai --prompt input --out invalid",
     ]
     project_args = ["--project", str(records)]
@@ -525,6 +526,10 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     assert cli.main(["session", "register", "FEA-1", "--worker", "helper",
                      "--assignment", key, *project_args]) == 0
     identify(monkeypatch, json.loads(capsys.readouterr().out)["run"], "helper")
+    before = session.path.read_bytes()
+    assert cli.main(["role", "freeze", "--item", "FEA-1", "--artifact", "T1", "--round", "1",
+                     "--host", "openai", *project_args]) == 1
+    assert session.path.read_bytes() == before and not (project / "assignments/T1").exists()
     prompt = tmp_path / "prompt.md"
     prompt.write_text("review")
     output = project / "reviews/spec-r1-doc-reviewer-b.md"

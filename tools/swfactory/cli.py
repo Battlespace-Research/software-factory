@@ -317,7 +317,7 @@ def _task_lenses(
     if any(rule.kind == "code-lines" for rule in rules.values()):
         project = load_project_config(root / PROJECT_CONFIG)
         left_out = [*project.generated, *cfg.ignore]
-        if project.layout == "beside":
+        if project.layout == "beside" or (project.orchestration is not None and read_targets(work_dir)):
             targets = read_targets(work_dir)
             if not targets:
                 raise ValueError(f"{work_dir.name} has no targets to count lines in; run `sw-factory target start` first")
@@ -331,8 +331,7 @@ def _task_lenses(
                     f"REVIEW.md runs a lens of the {track} track only above a number of lines of code: "
                     "pass --start <the commit the change starts from>"
                 )
-            end = parse_target_commits(head)["."] if head and "@" in head else head
-            lines = code_lines(root, args.start, end or "HEAD", left_out)
+            lines = code_lines(root, args.start, head or "HEAD", left_out)
     run, off, whole = rule_lenses(lenses, rules, args.surface, args.last_task, lines)
     if not run:
         raise ValueError(f"no lens of the {track} track runs on this task ({', '.join(off)} are kept off by their rules)")
@@ -403,7 +402,9 @@ def _cmd_panel_lenses(args: argparse.Namespace) -> int:
             row = assignments.latest(work_dir, args.task)
             if row and row["round"] == args.round:
                 assignments.current_policy(project, row)
-                due, prior = roster.due(work_dir, row, fresh=args.fresh)
+                if args.fresh and not row.get("fresh"):
+                    raise ValueError("fresh panel requires a frozen fresh round")
+                due, prior = roster.due(work_dir, row)
                 run = [role.removeprefix("lens-") for role in due]
                 carried = {role.removeprefix("lens-"): n for role, n in prior.items()}
             else:
@@ -943,11 +944,11 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--round", type=int, required=sub is freeze, metavar="N", help="the frozen review round")
         if sub is freeze:
             sub.add_argument("--decision")
-        sub.add_argument("--revision")
-        sub.add_argument("--surface", action="store_true")
-        sub.add_argument("--last-task", action="store_true")
-        sub.add_argument("--fresh", action="store_true")
-        sub.add_argument("--start")
+        sub.add_argument("--revision", help="document revision (reserved for document reviews)")
+        sub.add_argument("--surface", action="store_true", help="include surface-dependent categories")
+        sub.add_argument("--last-task", action="store_true", help="run last-task reviews")
+        sub.add_argument("--fresh", action="store_true", help="do not carry earlier category passes")
+        sub.add_argument("--start", metavar="COMMIT", help="start for line-count rules")
     run.add_argument("--reviewer", default="primary", metavar="ID", help="reviewer ID (default primary)")
     run.add_argument("--out", required=True, type=Path, metavar="FILE", help="where the reviewer's text is written")
     run.add_argument("--schema", type=Path, metavar="FILE", help="a JSON schema for the reply (Codex only)")
@@ -1362,6 +1363,8 @@ def _dispatch(args, handler):
             session = Session(paths.records, item.id) if cfg.orchestration["ownership"] else None
             if cfg.orchestration["verification"] == "required":
                 raise Refused("cannot verify this lead directly")
+            if cfg.orchestration["verification"] != "off":
+                raise ValueError("verification must be off until execution evidence is available")
             if handler in (_cmd_freeze, _cmd_role_run):
                 if session:
                     session.check()
@@ -1378,6 +1381,10 @@ def _dispatch(args, handler):
                         return 0
                 elif args.decision:
                     raise ValueError("--decision requires a new round")
+                elif ((args.fresh and not row["fresh"]) or any(
+                        getattr(args, key) and getattr(args, key) != row.get("rules", {}).get(key)
+                        for key in ("surface", "last_task", "start"))):
+                    raise ValueError("review flags conflict with the frozen round")
                 return session_cli.role_run(args, paths, item, session, handler)
             if handler == _cmd_gate or (handler == _cmd_approve and args.artifact in ("spec", "plan")):
                 if session:

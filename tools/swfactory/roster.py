@@ -57,15 +57,22 @@ def _slot(work, row, role, reviewer):
     path = report_path(work, row, role, reviewer)
     receipt = _receipt(work, row, role, reviewer)
     receipt.parent.mkdir(parents=True, exist_ok=True)
-    lock = receipt.with_suffix(".lock")
-    lock.touch(exist_ok=False)
-    try:
+    from swfactory.gitutil import run_git
+    from swfactory.sessions import _lock
+
+    # A process exit releases the OS lock. Keep the inode stable across attempts.
+    lock = receipt
+    if work.parent.name == "work" and work.parent.parent.name == "sw-factory":
+        records = work.parents[2]
+        if (records / ".git").exists():
+            common = run_git(records, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            key = hashlib.sha256(str(receipt.resolve()).encode()).hexdigest()
+            lock = Path(common) / "sw-factory" / "slots" / key
+    with _lock(lock):
         run, _ = due(work, row)
         if reviewer not in [m["id"] for m in run.get(role, [])]:
             raise ValueError(f"{role}/{reviewer} is not due")
         yield path, receipt
-    finally:
-        lock.unlink()
 
 
 def begin_attempt(work: Path, row: dict, role: str, reviewer: str) -> str:
@@ -107,7 +114,8 @@ class _History:
     def schedule(self, row, fresh=False):
         roster = row["roster"]
         for (role, name), (member, _) in self.open.items():
-            if member not in roster.get(role, []):
+            current = next((m for m in roster.get(role, []) if m["id"] == name), None)
+            if current is None or (member != current and not row.get("change")):
                 raise ValueError(f"unresolved review by {role}/{name} cannot be dropped or reassigned")
         run, carried = {}, {}
         labels = set()
@@ -140,9 +148,7 @@ def _credit(work, row, role, name, nit_cap):
     if receipt != binding:
         raise ValueError("stale report or incorrect assignment")
     if row["policy"].get("verification") in ("report", "required"):
-        from swfactory.evidence import accepted
-        if not accepted(work, row, role, name, receipt["attempt"], path):
-            raise ValueError("missing or rejected attempt evidence")
+        raise ValueError("verification must be off until execution evidence is available")
     return read_review_file(path, role.removeprefix("lens-"), nit_cap), binding
 
 
@@ -160,7 +166,8 @@ def _collect(work, row, history, nit_cap, fresh=False):
             key = role, member["id"]
             label = _label(*key)
             history.passed.pop(key, None)
-            _, pending = history.open.setdefault(key, (member, {}))
+            _, pending = history.open.get(key, (member, {}))
+            history.open[key] = member, pending
             try:
                 review, receipt = _credit(work, row, *key, nit_cap)
                 if len({f.id for f in review.findings}) != len(review.findings):

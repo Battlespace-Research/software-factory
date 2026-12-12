@@ -34,8 +34,11 @@ def test_carry_rechecks_whole_category(tmp_path):
     assert due(tmp_path, row)[1] == {}
 
 
-def test_new_policy_does_not_carry_category(tmp_path):
+@pytest.mark.parametrize("changed", [False, True])
+def test_new_policy_does_not_carry_category(tmp_path, changed):
     old = freeze_round(tmp_path, roles=[CODE, ADVICE], mode=None)
     vote(tmp_path, old)
-    row = freeze_round(tmp_path, 2, roles=[CODE, ADVICE], change={"id": "D1"})
-    assert due(tmp_path, row)[1] == {}
+    options = dict(change={"id": "D1"}, mode="all") if changed else dict(mode=None)
+    row = freeze_round(tmp_path, 2, roles=[CODE, ADVICE], **options)
+    assert (old["policy"] != row["policy"]) == changed
+    assert due(tmp_path, row)[1] == ({} if changed else {CODE: 1})

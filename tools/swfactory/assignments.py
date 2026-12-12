@@ -303,7 +303,9 @@ def preview(cfg, rules, host: str, author: str, track: str, number: int) -> dict
 
 def current_policy(cfg, row):
     """Earlier assignments retain defaults and peer bindings captured at first dispatch."""
-    if cfg.orchestration is None or row["policy"]["verification"] != cfg.orchestration["verification"]:
+    if cfg.orchestration is None:
+        raise ValueError("orchestration is no longer enabled")
+    if row["policy"]["verification"] != cfg.orchestration["verification"]:
         raise ValueError("verification changed during the assignment")
     if any(members(row["policy"], role) != group for role, group in row["roster"].items()):
         raise ValueError("saved roster does not match the frozen policy")

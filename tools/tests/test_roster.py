@@ -136,3 +136,12 @@ def test_uncredited_or_missing_role_incomplete(tmp_path):
     result, summary = aggregate(tmp_path, row, [CODE])
     assert result.verdict == "PASS"
     assert save(tmp_path, row, summary).read_text(encoding="utf-8") == summary
+
+
+def test_stale_slot_marker_cannot_strand_a_retry(tmp_path):
+    row = freeze_round(tmp_path)
+    vote(tmp_path, row)
+    marker = next((tmp_path / "assignments/T1/reports").glob("*.json")).with_suffix(".lock")
+    marker.touch()
+    vote(tmp_path, row)
+
