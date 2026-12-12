@@ -983,6 +983,7 @@ def build_parser() -> argparse.ArgumentParser:
     evidence.add_argument("--assignment", required=True)
     evidence.add_argument("--phase", required=True, choices=("start", "finish"))
     evidence.add_argument("--session", required=True)
+    evidence.add_argument("--failed", action="store_true", help="close a failed host attempt without a reply")
     evidence.add_argument("--metadata", type=Path)
     evidence.add_argument("--project", type=Path)
     preview = role_commands.add_parser("preview", help="show a proposed team without running it")

@@ -454,10 +454,12 @@ def _execute(
     argv: list[str], extra: list[str], timeout_s: int, sandbox_check: bool = True,
     capture_evidence: bool = False,
 ) -> RunResult:
+    observation = None
+
     def failed(exit_code: int | None, why: str, suggest_fallback: bool = True) -> RunResult:
         _discard(out_path, partial)
         return RunResult(ok=False, exit_code=exit_code, out_path=out_path, stderr_tail=why,
-                         suggest_fallback=suggest_fallback)
+                         suggest_fallback=suggest_fallback, observation=observation)
 
     executable = shutil.which(argv[0])
     if executable is None:
@@ -473,12 +475,15 @@ def _execute(
         exit_code, stdout, stderr = run([executable, *argv[1:]], prompt_text, timeout_s)
     except OSError as err:
         return failed(None, f"cannot start {argv[0]}: {err}")
+    if capture_evidence and r.vendor == "openai":
+        observation = command_observation(r.vendor, stdout)
     if exit_code is None:
         return failed(None, f"timed out after {timeout_s} s\n{_tail(stderr)}".strip())
     if exit_code != 0:
         return failed(exit_code, _tail(stderr) or f"{argv[0]} exited with code {exit_code}")
 
-    observation = command_observation(r.vendor, stdout) if capture_evidence else None
+    if capture_evidence and observation is None:
+        observation = command_observation(r.vendor, stdout)
     # JSON events may contain sensitive text. Never treat them as a review.
     text, problem = _reviewer_text(r, partial, "" if capture_evidence and r.vendor == "openai" else stdout)
     if problem:

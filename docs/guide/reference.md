@@ -176,7 +176,7 @@ For native jobs the lead uses `session begin FEA-1 --assignment KEY` and the mat
 that it has stopped, even if its inputs changed. It grants no review credit.
 The optional boolean `ownership` defaults to false. The optional `verification` mode
 accepts `off` (default), `report` or `required`. The optional `failure_review` names
-a read-only role and has no default. Required verification blocks acquisition until direct evidence is available.
+a read-only role and has no default. Failure assessments are not yet enabled. Required verification blocks acquisition until direct evidence is available.
 A profile uses the app name `codex` or `claude`. Role commands use the vendor name
 `openai` or `claude`. Try this read-only command from either project layout.
 
@@ -278,4 +278,19 @@ unverified. Differences appear separately in discrepancies. Never include
 transcripts or credentials. Review the requested and observed fields in
 `assignments/<artifact>/r<N>/<role>--<reviewer>/attempt-<number>.json`.
 The panel rechecks the latest attempt and output digest before crediting a vote.
+
+If a host reviewer stops without a reply, use `--phase finish --failed` with
+the same assignment and session before ending the job. No reply is required.
+Retry with a fresh start. For a failed publication use a new attempt,
+even when the provider completed. A closed attempt with no matching
+report and receipt cannot earn a vote. If the attempt history is damaged,
+stop and restore the matching original records from version control before
+retrying. Never fill in a missing record by hand.
+
+Version 1 records store the assignment digest, reviewer, session, run,
+attempt number, token, timestamps, source and output digest. The primary
+request and actual request may differ on an explicit fallback. Compare
+`requested` with `observed`. A null observed field means unknown. The
+`allowed` flag describes the evidence decision only. A separate receipt
+and matching report are still required.
 

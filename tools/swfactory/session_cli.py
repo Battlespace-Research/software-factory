@@ -218,11 +218,14 @@ def role_run(args, paths, item, session, handler):
         with job.publish() if job else nullcontext() as actor:
             row = check()
             validate_request(args, item.path, row, roster.due(item.path, row)[0])
-            token = roster.begin_attempt(item.path, row, args.role, args.reviewer)
             args.capture_evidence = row["policy"]["verification"] == "report"
-            if args.capture_evidence:
+
+            def reserve(token):
                 ctx = command_context(row, args, output, token, actor)
                 evidence.start(item.path, ctx)
+
+            token = roster.begin_attempt(item.path, row, args.role, args.reviewer,
+                                         reserve=reserve if args.capture_evidence else None)
         with tempfile.TemporaryDirectory(prefix="sw-factory-") as stage:
             args.out = Path(stage) / output.name
             code = handler(args)
@@ -299,7 +302,7 @@ def check_unowned(cfg, args):
     host = os.getenv("SW_FACTORY_HOST") or getattr(args, "host", "")
     session = os.getenv("SW_FACTORY_SESSION")
     if host not in ("codex", "claude", "openai") or not session:
-        raise Refused("lead evidence requires SW_FACTORY_HOST and SW_FACTORY_SESSION")
+        raise Refused("lead evidence requires SW_FACTORY_HOST (codex, openai or claude) and SW_FACTORY_SESSION")
     try:
         return evidence.check_lead(cfg, host, session)
     except ValueError as err:
@@ -324,27 +327,32 @@ def native_evidence(args, paths=None, item=None, lead=None):
     role, name = binding["role"], binding["reviewer"]["id"]
     meta = json.loads(args.metadata.read_text(encoding="utf-8-sig")) if args.metadata else None
     evidence.host_observation(args.session, meta)
-    receipt = roster._receipt(work, row, role, name)
+    run = (lead or {}).get("run")
+    current = roster.open_token(work, row, role, name)
+
+    def context(token):
+        return evidence.context(row, role, name, token, output, session=args.session, run=run)
+
     if args.phase == "start":
-        if receipt.exists() and "output" not in json.loads(receipt.read_bytes()):
-            folder = work / "assignments" / row["artifact"] / f"r{row['round']}" / f"{role}--{name}"
-            _, previous = evidence._last(folder)
-            if previous and previous["status"] == "open" and previous["run"] == (lead or {}).get("run"):
-                raise Refused("a host attempt is already open")
-        token = roster.begin_attempt(work, row, role, name)
+        if args.failed:
+            raise ValueError("--failed requires --phase finish")
+        if current and evidence.is_open(work, row, role, name, run):
+            raise Refused("a host attempt is already open")
+
+        def reserve(token):
+            nonlocal record
+            record = evidence.start(work, context(token), meta)
+
+        record = None
+        roster.begin_attempt(work, row, role, name, reserve=reserve)
     else:
-        prior = json.loads(receipt.read_bytes())
-        if not isinstance(prior, dict) or not prior.get("attempt") or "output" in prior:
+        if not current:
             raise Refused("no current host attempt")
-        token = prior["attempt"]
-    ctx = evidence.context(row, role, name, token, output, session=args.session, run=(lead or {}).get("run"))
-    if args.phase == "start":
-        record = evidence.start(work, ctx, meta)
-    else:
-        data = output.read_bytes()
-        record = evidence.finish(work, ctx, metadata=meta, output=data)
-        if not record["allowed"]:
-            raise Refused("host evidence conflicts with the assignment")
-        roster.finish_attempt(work, row, role, name, token, data)
+        data = None if args.failed else output.read_bytes()
+        record = evidence.finish(work, context(current), metadata=meta, output=data, success=not args.failed)
+        if not args.failed:
+            if not record["allowed"]:
+                raise Refused("host evidence conflicts with the assignment")
+            roster.finish_attempt(work, row, role, name, current, data)
     print(json.dumps(record, indent=2))
     return 0

@@ -200,6 +200,13 @@ def _save(folder, record, *, create):
     return record
 
 
+def is_open(work, row, role, reviewer, run):
+    """Only a current open attempt in the same ownership run blocks a retry."""
+    folder = _folder(work, dict(artifact=row["artifact"], round=row["round"], role=role, reviewer=reviewer))
+    _, previous = _last(folder)
+    return bool(previous and previous["status"] == "open" and previous["run"] == run)
+
+
 def start(work: Path, ctx: dict, metadata=None) -> dict:
     """Reserve the next sequential attempt under the caller's item guard."""
     if ctx["verification"] == "required":
@@ -271,7 +278,7 @@ def accepted(work: Path, row: dict, role: str, reviewer: str, token: str, path: 
     try:
         ctx = context(row, role, reviewer, token, path, session="lookup")
         _, record = _last(_folder(work, ctx))
-        if not record or record["status"] != "unknown" or record["allowed"] is not True:
+        if not record or record["status"] not in ("unknown", "match") or record["allowed"] is not True:
             return False
         expected = context(row, role, reviewer, token, path, session=record["session"],
                            run=record["run"], fallback=record["fallback"])

@@ -362,3 +362,36 @@ def test_concurrent_first_dispatch_uses_winning_freeze(review, monkeypatch):
     assert invoke() == 0
     assert len(calls) == 1 and latest(work, "T1")["round"] == 1
 
+
+def test_failed_native_attempt_can_retry_without_output(review, monkeypatch):
+    work, invoke, _ = review
+    evidence_project(work, monkeypatch)
+    assert invoke() == 0
+    args = ["role", "evidence", "FEA-9", "--assignment", "T1:r1:lens-correctness:second",
+            "--project", str(work), "--session", "thread"]
+    output = work / "reviews/T1-r1-correctness--second.md"
+    assert cli.main([*args, "--phase", "start"]) == 0
+    assert cli.main([*args, "--phase", "finish", "--failed"]) == 0
+    record = work / "assignments/T1/r1/lens-correctness--second/attempt-1.json"
+    failed = json.loads(record.read_bytes())
+    assert failed["status"] == "failed" and not failed["allowed"] and not output.exists()
+    assert cli.main([*args, "--phase", "start"]) == 0
+    output.write_text("VERDICT: PASS")
+    assert cli.main([*args, "--phase", "finish"]) == 0
+    assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == 0
+
+
+def test_invalid_evidence_blocks_retry_and_gate_without_archiving(review, monkeypatch):
+    work, invoke, _ = review
+    evidence_project(work, monkeypatch)
+    assert invoke() == invoke("T1", "second") == 0
+    assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == 0
+    report = work / "reviews/T1-r1-correctness.md"
+    original = report.read_bytes()
+    record = work / "assignments/T1/r1/lens-correctness--primary/attempt-1.json"
+    record.write_text("{}")
+    assert invoke() == 2
+    assert report.read_bytes() == original
+    assert cli.main(["gate", "FEA-9", "--project", str(work), "--spot-check", "test"]) == 1
+    assert not (work / "merge-gate.md").exists()
+

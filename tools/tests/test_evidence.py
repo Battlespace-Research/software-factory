@@ -122,13 +122,20 @@ def test_late_evidence(tmp_path, assignment, changed):
     ctx = context(assignment)
     started = ev.start(tmp_path, ctx)
     if changed == "attempt":
-        changed_ctx = {**ctx, "attempt": started["attempt"] + 1}
+        replacement = ev.start(tmp_path, context(assignment, token="retry"))
+        assert replacement["attempt"] == started["attempt"] + 1
+        changed_ctx = ctx
+    elif changed == "fallback":
+        changed_ctx = context(assignment, fallback=True)
+    elif changed == "output":
+        changed_ctx = {**ctx, "output": str(assignment[1].with_name("elsewhere.md").resolve())}
     else:
         assert changed in ctx
         changed_ctx = {**ctx, changed: 2 if changed == "round" else "changed"}
     with pytest.raises(ValueError):
         ev.finish(tmp_path, changed_ctx, output=b"PASS")
     assert not assignment[1].exists()
+    assignment[1].write_bytes(b"PASS")
     assert not ev.accepted(tmp_path, assignment[0], ROLE, "primary", "unique", assignment[1])
 
 
@@ -261,3 +268,32 @@ def test_manual_attempt_does_not_allow_synthetic_effort(tmp_path, assignment):
     ev.start(tmp_path, ctx)
     with pytest.raises(ValueError):
         ev.finish(tmp_path, ctx, observation=ev.Observation("claude-result", "s", ctx["model"], ctx["effort"]))
+
+
+def test_live_shape_fallback_credit(tmp_path, assignment):
+    row, path = assignment
+    ctx = context(assignment, fallback=True)
+    ev.start(tmp_path, ctx)
+    observation = ev.command_observation("claude", json.dumps(dict(
+        type="result", subtype="success", is_error=False, session_id="attempt", modelUsage={ctx["model"]: {}})))
+    path.write_bytes(b"PASS")
+    saved = ev.finish(tmp_path, ctx, observation=observation, output=path.read_bytes())
+    assert saved["provider"] == "claude" and saved["allowed"] and saved["fallback"]
+    assert ev.accepted(tmp_path, row, ROLE, "primary", "unique", path)
+
+
+def test_claude_invocation_captures_only_single_model(tmp_path, table, monkeypatch):
+    from swfactory import adapters
+
+    role = resolve_role(table, ROLE, "openai", "openai")
+    assert role.vendor == "claude"
+    out = tmp_path / "report"
+    inv = plan_invocation(role, "openai", out)
+    stdout = json.dumps(dict(type="result", subtype="success", is_error=False, session_id="attempt",
+                             modelUsage={role.model: {}}, result="VERDICT: PASS"))
+    monkeypatch.setattr(adapters.shutil, "which", lambda name: "claude.exe")
+    monkeypatch.setattr(adapters, "_run_process", lambda *args: (0, stdout, ""))
+    result = run_invocation(inv, role, "brief", out, capture_evidence=True)
+    assert result.ok and result.observation.model == role.model and not result.observation.effort
+    assert "modelUsage" not in out.read_text()
+

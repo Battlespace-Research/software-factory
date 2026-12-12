@@ -65,10 +65,27 @@ def _slot(work, row, role, reviewer):
         yield path, receipt
 
 
-def begin_attempt(work: Path, row: dict, role: str, reviewer: str) -> str:
+def open_token(work, row, role, reviewer):
+    """Return the pending receipt token, if any. Reject inconsistent receipts."""
+    receipt = _receipt(work, row, role, reviewer)
+    if not receipt.exists():
+        return None
+    record = json.loads(receipt.read_bytes())
+    if not isinstance(record, dict) or not record.get("attempt"):
+        raise ValueError("invalid review receipt")
+    if "output" in record:
+        return None
+    if record != _binding(row, role, reviewer, record["attempt"]):
+        raise ValueError("stale review receipt")
+    return record["attempt"]
+
+
+def begin_attempt(work: Path, row: dict, role: str, reviewer: str, *, reserve=None) -> str:
     """Invalidate credit before dispatch. Only finish_attempt may publish the staged bytes."""
     with _slot(work, row, role, reviewer) as (path, receipt):
         token = uuid.uuid4().hex
+        if reserve:
+            reserve(token)
         prior = [p for p in (receipt, path) if p.exists()]
         if prior:
             # Keep archived filenames usable on Windows. The receipt carries the prior attempt ID.

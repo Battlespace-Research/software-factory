@@ -502,7 +502,8 @@ def test_prompt_observer_stays_external(project, records, tmp_path):
         assert output.exists() == (expected == 0)
 
 
-def test_cli_worker_redirect_and_stale_publication(records, project, owned, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("mode", ["off", "report"])
+def test_cli_worker_redirect_and_stale_publication(records, project, owned, monkeypatch, tmp_path, capsys, mode):
     from hashlib import sha256
     from types import SimpleNamespace
 
@@ -514,7 +515,9 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     session, lead, _ = owned
     spec = project / "spec.md"
     spec.write_text("content")
-    cfg = load_project_config(records / "sw-factory.yaml")
+    settings = records / "sw-factory.yaml"
+    settings.write_text(settings.read_text() + f"  verification: {mode}\n")
+    cfg = load_project_config(settings)
     fixture = tmp_path / project.name
     freeze(fixture, cfg, "spec", 1, "openai", "openai", sha256(spec.read_bytes()).hexdigest(),
            ["doc-reviewer-b"], revision=1)
@@ -558,6 +561,10 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     assert not invocations and not (project / "wrong.md").exists()
     assert invoke(output) == 0
     assert output.read_text() == "current"
+    if mode == "report":
+        record = project / "assignments/spec/r1/doc-reviewer-b--primary/attempt-1.json"
+        saved = json.loads(record.read_bytes())
+        assert saved["grant"] and saved["run"] == os.getenv("SW_FACTORY_RUN") and saved["allowed"]
     output.write_text("newer")
     assert invoke(output) == 1
     assert not output.exists() and not session.status()["jobs"]
