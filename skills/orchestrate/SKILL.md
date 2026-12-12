@@ -101,6 +101,25 @@ Before you tell the owner that a stage is done or the work is ready to merge, ap
 
 ## 4. Document reviews
 
+For a project with an `orchestration` mapping use these document checks in addition
+to the ordinary owner checkpoint. Projects without the mapping keep the procedure below.
+
+1. Freeze the document with `sw-factory role freeze --host <vendor> --item <ID> --artifact <doc> --revision <R> --round <N> --author <writer>`.
+   Use the positive revision from the Status line. Preserve the saved writer after a transfer.
+2. Prepare an independent external prompt for each due reviewer. Include every peer
+   of B on a Feature and of A and B on an Epic. Add `--item <ID> --artifact <doc> --revision <R> --round <N> --reviewer <id>`
+   to each role run. Use the original primary name and append `--<id>` before
+   the extension for peers. A copied report cannot supply a missing vote.
+3. Replace the manual verdict calculation with `sw-factory panel combine <work> --document <doc> --revision <R> --round <N>`.
+   Stop on INCOMPLETE or an error. Resolve CHANGES through the regular fix rounds.
+   Only at the configured limit, on explicit acceptance by the owner, save the
+   disposition and record the printed acceptance text in a decision with the
+   approver and reason. Pass `--accept-unresolved <decision>` to approve at the
+   checkpoint. Never change the verdict or infer approval from acceptance.
+4. Ask for the ordinary owner approval once ready. Keep the reviewed content
+   unchanged except for updating the initial Status line. Record all votes,
+   receipts and the combined summary with the work item.
+
 A Feature's spec and plan each get one review, by `doc-reviewer-b` (the other vendor); the plan's review checks it against the approved spec before the owner's plan checkpoint (F37). An Epic's spec and plan each get two, by `doc-reviewer-a` and `doc-reviewer-b`. A Fix's ticket is confirmed by the owner alone. Round `<N>` starts at 1 and reviews the revision `<R>` in the document's Status line; rounds 1 and 2 review the whole document, later rounds only confirm that the earlier findings are resolved (F24).
 
 1. **Freeze.** Commit the document. From now until every reviewer of this round has reported, change neither the document nor `decisions.md`.

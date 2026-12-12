@@ -125,7 +125,7 @@ Leave out `orchestration` to keep the original workflow. Even an empty mapping o
 An opted-in project can dispatch code reviewers with or without ownership.
 Run other roles from the lead session. Render prompts to separate files outside
 the product and records folders. Keep reviewers independent.
-Document approval and the merge gate are disabled at this step. Keep verification
+Document approval requires the current document panel. The merge gate remains disabled. Keep verification
 off until the evidence checks are available. Prompt rendering enforces external
 staging. Dispatch also refuses any brief inside the item's reviews folder.
 
@@ -147,6 +147,18 @@ Re-running one vote archives its earlier attempt and removes its credit.
 A missing peer takes precedence over objections. A reviewer assigned only to the
 first round must resolve any blocking findings before leaving the review.
 Use `--fresh` when freezing a round to repeat every due category.
+
+For a document use `--artifact spec --revision 1` or `--artifact plan --revision 1`
+when freezing and dispatching. A Feature requires reviewer B. An Epic requires A
+and B. Include the assigned peers for each role. Use the same revision when
+combining, for example `sw-factory panel combine WORK_FOLDER --document spec --revision 1 --round 1`.
+Only the initial Status line may change without a new review. The approval
+command checks the saved summary against the actual reports, document and
+roster. A changed revision, missing peer or incomplete result blocks approval.
+At the round limit a CHANGES verdict still requires a written disposition and
+explicit owner acceptance of the exact summary. Save the printed decision text
+under the owner's name with a reason and pass `--accept-unresolved DECISION`.
+This never grants approval by itself.
 
 The lead can grant one frozen assignment with
 `sw-factory session register FEA-1 --worker helper --assignment T2:r1:lens-correctness:primary`.

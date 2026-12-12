@@ -140,7 +140,8 @@ def assignment(paths, item, key):
     if artifact in ("spec", "plan"):
         if not role.startswith("doc-reviewer-"):
             raise Refused("expected a document reviewer")
-        revision = _sha(work / f"{artifact}.md")
+        from swfactory.document_panel import document_identity
+        revision = document_identity(work, artifact, str(row["revision"]))
     else:
         if not role.startswith("lens-"):
             raise Refused("expected a code lens")
@@ -156,6 +157,8 @@ def assignment(paths, item, key):
 
 def _resolved(binding, args):
     row, member = binding["frozen"], binding["reviewer"]
+    if args.revision is not None and (row["revision"] is None or args.revision != str(row["revision"])):
+        raise Refused("revision differs from the frozen assignment")
     if args.author and args.author != row["author"]:
         raise Refused("author conflicts with the frozen assignment")
     primary = row["policy"]["roles"][args.role]

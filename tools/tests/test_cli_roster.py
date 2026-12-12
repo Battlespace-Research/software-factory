@@ -55,10 +55,11 @@ tracks:
             return SimpleNamespace(ok=True, out_path=stage)
 
         monkeypatch.setattr(cli, "run_invocation", fake)
+        revision = ["--revision", "1"] if artifact != "T1" else []
         return cli.main(["role", "run", role, "--host", "openai", "--item", "FEA-9",
                          "--author", "openai", "--artifact", artifact, "--round", "1",
                          "--reviewer", reviewer, "--out", str(output), "--prompt", str(prompt),
-                         "--project", str(tmp_path)])
+                         "--project", str(tmp_path), *revision])
 
     return work, invoke, calls
 
@@ -96,6 +97,62 @@ def test_automatic_freeze_and_changed_policy(review):
     assert invoke("T1", "second") != 0
     assert len(calls) == 2
     assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == 2
+
+
+def approve(work, *args):
+    return cli.main(["approve", "FEA-9", "spec", "--rev", "1", "--quote", "I approve",
+                     "--commit", SHA, "--approver", "Alice", "--project", str(work), *args])
+
+
+def document(work):
+    return cli.main(["panel", "combine", str(work), "--document", "spec", "--revision", "1", "--round", "1"])
+
+
+def test_document_approval_rejects_stale_panel(review):
+    work, invoke, _ = review
+    doc = work / "spec.md"
+    original = "Status: rev 1 · review\n\nText"
+    doc.write_text(original, encoding="utf-8")
+    assert invoke("spec") == 0
+    assert document(work) == 2
+    assert approve(work) == 1
+    assert invoke("spec", "second", "CHANGES") == 0
+    assert document(work) == 1
+    assert approve(work) == 1
+    assert invoke("spec", "second") == 0
+    assert document(work) == 0
+    doc.write_text(original + " edited", encoding="utf-8")
+    assert approve(work) == 1
+    assert not (work / "approvals").exists()
+    doc.write_text(original.replace("review", "passed"), encoding="utf-8")
+    peer = work / "reviews/spec-r1-doc-reviewer-b--second.md"
+    vote = peer.read_bytes()
+    peer.unlink()
+    assert approve(work) == 1
+    peer.write_bytes(vote)
+    assert approve(work) == 0
+    assert (work / "approvals/spec-rev1.md").is_file()
+
+
+def test_changes_need_round_specific_owner_acceptance(review):
+    work, invoke, _ = review
+    (work / "spec.md").write_text("Status: rev 1\nText")
+    cfg = work.parents[2] / "sw-factory.yaml"
+    cfg.write_text(cfg.read_text() + "review:\n  max_rounds: 1\n")
+    assert invoke("spec") == 0
+    assert invoke("spec", "second", "CHANGES") == 0
+    assert document(work) == 1
+    (work / "reviews/disposition-spec-r1.md").write_text("Owner accepted the remaining issue")
+    assert approve(work) == 1
+    decision = work / "decisions.md"
+    decision.write_text("| D1 | date | Alice: accept unresolved plan r1 | deferred |")
+    assert approve(work, "--accept-unresolved", "D1") == 1
+    import hashlib
+    summary = (work / "reviews/spec-r1-panel.md").read_text(encoding="utf-8")
+    digest = hashlib.sha256(summary.encode()).hexdigest()
+    decision.write_text(f"| D1 | date | Alice: accept unresolved spec r1 {digest} | deferred |")
+    assert approve(work, "--accept-unresolved", "D1") == 0
+    assert "CHANGES" in (work / "reviews/spec-r1-panel.md").read_text()
 
 
 def test_explicit_commit_does_not_override_changed_target(review, monkeypatch):

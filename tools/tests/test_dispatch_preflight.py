@@ -39,3 +39,15 @@ def test_observer_prompt_is_external_for_any_opted_project(review):
     output = work / "reviews/misplaced.md"
     assert cli.main(["prompt", "render", str(root / "prompt"), "--out", str(output)]) == 1
     assert not output.exists()
+
+
+def test_document_rejects_destination_before_freeze(review, monkeypatch):
+    work, _, _ = review
+    root = work.parents[2]
+    (work / "spec.md").write_text("Status: rev 1\n\nDraft")
+    monkeypatch.setattr(cli, "run_invocation", lambda *a, **k: pytest.fail("unexpected adapter invocation"))
+    assert cli.main(["role", "run", "doc-reviewer-b", "--host", "openai", "--item", "FEA-9",
+                     "--author", "openai", "--artifact", "spec", "--revision", "1", "--round", "1",
+                     "--prompt", str(root / "prompt"), "--out", str(root / "invalid"),
+                     "--project", str(root)]) == 1
+    assert not (work / "assignments").exists() and not (root / "invalid").exists()

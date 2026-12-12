@@ -148,6 +148,8 @@ def record_approval(
     commit: str,
     host: str = "",
     session: str = "",
+    *,
+    accept_unresolved: str | None = None,
 ) -> Approval:
     """Record the owner's approval of ``artifact`` revision ``rev`` as ``approvals/<artifact>-rev<rev>.md``.
 
@@ -170,6 +172,23 @@ def record_approval(
     work_dir = Path(work_dir)
     if not work_dir.is_dir():
         raise ApprovalError(f"{work_dir} is not a work folder (it is missing or is not a folder)")
+
+    if cfg.orchestration is not None and artifact in ("spec", "plan"):
+        from swfactory.assignments import accepted, current_policy, latest
+        from swfactory.document_panel import require_document
+        from swfactory.reviewmd import load_review_md
+        from swfactory.verdict import DEFAULT_NIT_CAP
+        try:
+            row = latest(work_dir, artifact)
+            if not row:
+                raise ValueError(f"missing {artifact} panel assignment")
+            current_policy(cfg, row)
+            review = work_dir.parents[2] / "REVIEW.md"
+            cap = load_review_md(review).nit_cap if review.is_file() else DEFAULT_NIT_CAP
+            require_document(work_dir, artifact, rev, cfg.max_rounds, nit_cap=cap,
+                             accepted=accepted(work_dir, cfg, row, accept_unresolved))
+        except (OSError, ValueError) as err:
+            raise ApprovalError(str(err)) from err
 
     when = _now()
     target = work_dir / _APPROVALS / f"{artifact}-rev{rev}.md"

@@ -309,3 +309,22 @@ def current_policy(cfg, row):
         raise ValueError("verification changed during the assignment")
     if any(members(row["policy"], role) != group for role, group in row["roster"].items()):
         raise ValueError("saved roster does not match the frozen policy")
+
+
+def acceptance_text(work, row):
+    """An exception applies only to the exact saved summary that the owner saw."""
+    from swfactory.verdict import panel_path
+
+    artifact, number = row["artifact"], row["round"]
+    summary = panel_path(work, artifact, number).read_text(encoding="utf-8")
+    checksum = hashlib.sha256(summary.encode()).hexdigest()
+    return f"accept unresolved {artifact} r{number} {checksum}"
+
+
+def accepted(work, cfg, row, ref):
+    if not ref:
+        return False
+    decision = _decision(work, cfg, ref)
+    if decision["decision"] != decision["approver"] + ": " + acceptance_text(work, row):
+        raise ValueError(f"{ref}: missing explicit acceptance for this exact panel")
+    return True

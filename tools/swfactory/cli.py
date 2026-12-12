@@ -348,8 +348,14 @@ def _freeze(args, item, cfg):
             session_cli.validate_request(args, work, row, due)
 
     if args.artifact in ("spec", "plan"):
-        raise Refused("document panels are not available yet")
-    if args.revision:
+        from swfactory.document_panel import document_identity, document_roles
+        if not args.revision or not re.fullmatch("[1-9][0-9]*", args.revision):
+            raise ValueError("document assignments require a positive integer --revision")
+        identity = document_identity(work, args.artifact, args.revision)
+        return assignments.freeze(work, cfg, args.artifact, args.round, args.host, args.author,
+                                  identity, document_roles(work), revision=int(args.revision),
+                                  decision=args.decision, fresh=args.fresh, before_save=validate)
+    if args.revision is not None:
         raise ValueError("--revision requires a document")
     identity = _reviewed_commit(work)
     _, lenses, _, _ = _task_lenses(args, work, identity)
@@ -373,6 +379,18 @@ def _code_inputs(work, cfg, row):
 
 def _combine_review(args, cfg):
     work = args.work_dir
+    if args.document:
+        from swfactory.document_panel import document_panel
+        from swfactory.verdict import DEFAULT_NIT_CAP
+        if not args.revision or args.commit is not None:
+            raise ValueError("document combine requires --revision and excludes --commit")
+        review = project_from_option(work).records / "REVIEW.md"
+        cap = load_review_md(review).nit_cap if review.is_file() else DEFAULT_NIT_CAP
+        row, result, text = document_panel(work, args.document, args.revision, args.round, nit_cap=cap)
+        assignments.current_policy(cfg, row)
+        return _save_combined(work, row, result, text, cfg)
+    if args.revision is not None or args.task in ("spec", "plan"):
+        raise ValueError("use --document and --revision for spec or plan")
     row = assignments.read_round(work, args.task, args.round)
     if args.fresh and not row.get("fresh"):
         raise ValueError("fresh panel requires a frozen fresh round")
@@ -381,7 +399,13 @@ def _combine_review(args, cfg):
         raise ValueError("review target differs from the frozen assignment")
     cap, roles, off = _code_inputs(work, cfg, row)
     result, text = roster.aggregate(work, row, roles, nit_cap=cap, not_run=off)
+    return _save_combined(work, row, result, text, cfg)
+
+
+def _save_combined(work, row, result, text, cfg):
     path = roster.save(work, row, text)
+    if result.verdict == "CHANGES" and row["round"] >= cfg.max_rounds:
+        _print_text("Decision text for explicit owner acceptance only: " + assignments.acceptance_text(work, row) + "\n")
     _print_text(text)
     _print_text(f"wrote {path}\n")
     return _PANEL_EXIT[result.verdict]
@@ -437,6 +461,8 @@ def _cmd_panel_combine(args: argparse.Namespace) -> int:
         project = load_project_config(project_from_option(work_dir).records / PROJECT_CONFIG)
         if project.orchestration is not None:
             return _combine_review(args, project)
+        if args.document or args.revision is not None:
+            raise ValueError("document combine requires orchestration")
         cfg, lenses, off, _ = _task_lenses(args, work_dir, args.commit)
         commit = args.commit if args.commit is not None else _reviewed_commit(work_dir)
         result = combine(work_dir, args.task, args.round, lenses, commit, cfg.nit_cap, fresh=args.fresh, not_run=off)
@@ -596,7 +622,8 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         cfg = load_project_config(root / PROJECT_CONFIG)
         item = find_work_item(root, args.id)
         record = record_approval(
-            item.path, cfg, args.artifact, args.rev, quote, args.approver, args.commit, args.host, args.session
+            item.path, cfg, args.artifact, args.rev, quote, args.approver, args.commit, args.host, args.session,
+            accept_unresolved=args.accept_unresolved,
         )
     except ApprovalError as err:  # refused: exit 1, so a caller can tell this from a command that could not run
         print(err, file=sys.stderr)
@@ -951,7 +978,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--round", type=int, required=sub is freeze, metavar="N", help="the frozen review round")
         if sub is freeze:
             sub.add_argument("--decision")
-        sub.add_argument("--revision", help="document revision (reserved for document reviews)")
+        sub.add_argument("--revision", help="positive integer revision of spec or plan")
         sub.add_argument("--surface", action="store_true", help="include surface-dependent categories")
         sub.add_argument("--last-task", action="store_true", help="run last-task reviews")
         sub.add_argument("--fresh", action="store_true", help="do not carry earlier category passes")
@@ -976,7 +1003,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="the work item's folder, sw-factory/work/<ID>-<slug>; its name gives the track, and its lenses come "
         "from the project's REVIEW.md",
     )
-    combine_cmd.add_argument("--task", required=True, metavar="T", help="the task id, as in reviews/<T>-r<N>-<lens>.md")
+    subject = combine_cmd.add_mutually_exclusive_group(required=True)
+    subject.add_argument("--document", choices=("spec", "plan"), help="combine an opted-in document panel")
+    combine_cmd.add_argument("--revision", help="the reviewed document revision")
+    subject.add_argument("--task", metavar="T", help="the task id, as in reviews/<T>-r<N>-<lens>.md")
     combine_cmd.add_argument("--round", required=True, type=int, metavar="N", help="the review round, 1 or more")
     combine_cmd.add_argument(
         "--commit",
@@ -1091,6 +1121,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     approve.add_argument("id", metavar="ID", help="the work id, such as FEA-12; its folder must be in the checked-out tree")
     approve.add_argument("artifact", metavar="ARTIFACT", help="what was approved, such as spec or plan: a-z, 0-9 and -")
+    approve.add_argument("--accept-unresolved", metavar="DECISION")
     approve.add_argument("--rev", required=True, metavar="R", help="the revision approved, digits and dots, such as 2 or 1.1")
     quote_source = approve.add_mutually_exclusive_group(required=True)
     quote_source.add_argument(
@@ -1401,7 +1432,7 @@ def _dispatch(args, handler):
                         for key in ("surface", "last_task", "start"))):
                     raise ValueError("review flags conflict with the frozen round")
                 return session_cli.role_run(args, paths, item, session, handler)
-            if handler == _cmd_gate or (handler == _cmd_approve and args.artifact in ("spec", "plan")):
+            if handler == _cmd_gate:
                 if session:
                     session.check()
                 raise Refused("downstream review checks are pending")
