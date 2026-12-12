@@ -1,10 +1,11 @@
 """Changes to a review cannot silently drop an earlier commitment."""
+import json
 import re
 
 import pytest
 
 from swfactory import assignments as a
-from swfactory.roster import aggregate, begin_attempt
+from swfactory.roster import aggregate, begin_attempt, save
 from test_profiles import peer, project
 from test_roster import BLOCK, CODE, FIXED, PASS, freeze_round, vote
 
@@ -24,6 +25,81 @@ def test_retry_owes_named_blocker_until_explicitly_fixed(tmp_path, role, artifac
     assert [(name.split("--")[-1], f.id) for name, f in result.blocking] == [("second", "R1")]
     vote(tmp_path, row, role, "second", FIXED)
     assert aggregate(tmp_path, row, [role])[0].verdict == "PASS"
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize("role,artifact", [(CODE, "T1"), ("doc-reviewer-b", "spec")])
+def test_named_objection_survives_lost_report(tmp_path, role, artifact, later, damage):
+    args = dict(roles=(role,), mode="first", artifact=artifact)
+    row = freeze_round(tmp_path, **args)
+    vote(tmp_path, row, role)
+    path = vote(tmp_path, row, role, "second", BLOCK)
+    result, text = aggregate(tmp_path, row, [role])
+    assert result.verdict == "CHANGES"
+    save(tmp_path, row, text)
+    if damage == "missing":
+        path.unlink()
+    else:
+        path.write_bytes(b"bad report")
+    assert aggregate(tmp_path, row, [role])[0].verdict == "INCOMPLETE"
+    if later:
+        row = freeze_round(tmp_path, 2, **args)
+        vote(tmp_path, row, role)
+    vote(tmp_path, row, role, "second", PASS)
+    current, _ = aggregate(tmp_path, row, [role])
+    assert current.verdict == "CHANGES"
+    assert [(name.split("--")[-1], f.id) for name, f in current.blocking] == [("second", "R1")]
+    vote(tmp_path, row, role, "second", FIXED)
+    assert aggregate(tmp_path, row, [role])[0].verdict == "PASS"
+
+
+def test_report_mode_retry_uses_the_original_credited_blocker(tmp_path):
+    from swfactory import evidence
+    from swfactory.roster import finish_attempt, report_path
+
+    cfg = project(tmp_path, verification="report")
+    row = a.freeze(tmp_path, cfg, "T1", 1, "openai", "openai", "a" * 40, [CODE])
+    path = report_path(tmp_path, row, CODE, "primary")
+
+    def publish(output):
+        token = begin_attempt(tmp_path, row, CODE, "primary")
+        ctx = evidence.context(row, CODE, "primary", token, path, session="worker")
+        evidence.start(tmp_path, ctx)
+        assert evidence.finish(tmp_path, ctx, output=output)["allowed"]
+        finish_attempt(tmp_path, row, CODE, "primary", token, output)
+        return aggregate(tmp_path, row, [CODE])[0].verdict
+
+    assert publish(BLOCK) == "CHANGES"
+    path.unlink()
+    assert publish(b"unreadable") == "INCOMPLETE"
+    assert publish(PASS) == "CHANGES"
+    assert publish(FIXED) == "PASS"
+
+
+def test_invalid_report_still_allows_clean_retry(tmp_path):
+    row = freeze_round(tmp_path, mode=None)
+    path = vote(tmp_path, row, data=b"not a review")
+    assert aggregate(tmp_path, row, [CODE])[0].verdict == "INCOMPLETE"
+    path.unlink()
+    vote(tmp_path, row)
+    assert aggregate(tmp_path, row, [CODE])[0].verdict == "PASS"
+
+
+def test_unrecoverable_legacy_report_cannot_be_replaced(tmp_path):
+    row = freeze_round(tmp_path, mode=None)
+    path = vote(tmp_path, row, data=BLOCK)
+    receipt = next((tmp_path / "assignments/T1/reports").glob("*.json"))
+    data = json.loads(receipt.read_bytes())
+    # The older receipt stored its output digest and no independent record of new blockers.
+    keys = ("attempt", "assignment", "role", "reviewer", "output")
+    receipt.write_text(json.dumps({k: data[k] for k in keys}), encoding="utf-8")
+    path.unlink()
+    with pytest.raises(ValueError, match="restore"):
+        vote(tmp_path, row)
+    path.write_bytes(BLOCK)
+    vote(tmp_path, row)
+    assert aggregate(tmp_path, row, [CODE])[0].verdict == "CHANGES"
 
 
 def test_interrupted_retry_preserves_named_blocker_across_rounds(tmp_path):

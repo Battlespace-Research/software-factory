@@ -38,7 +38,7 @@ def tester(tmp_path, monkeypatch):
     prompt.write_text("Check test_a")
     out = work / "reviews/T1-tester-1.md"
     case = SimpleNamespace(root=root, work=work, prompt=prompt, out=out, calls=[], config=config,
-                           session=session, text="RESULT: FAIL\nFAILED test_a\n", thread="fresh")
+                           session=session, text="RESULT: FAIL\nEXIT CODE: 7\nFAILED test_a\n", thread="fresh")
 
     def fake(inv, role, text, stage, **opts):
         assert role.role == "tester" and role.vendor == "openai" and inv.sandbox == "workspace-write"
@@ -63,10 +63,10 @@ def test_failure_is_published_and_can_be_assessed(tester):
     attempt, = tester.work.glob("assignments/T1/r1/tester--*/attempt-1.json")
     evidence = json.loads(attempt.read_bytes())
     assert evidence["status"] == "unknown" and evidence["finish_observation"]["session"] == "fresh"
-    assert tester.out.read_bytes().decode().splitlines() == ["RESULT: FAIL", "FAILED test_a"]
+    assert tester.out.read_bytes().decode().splitlines() == ["RESULT: FAIL", "EXIT CODE: 7", "FAILED test_a"]
     result = tester.out.relative_to(tester.root).as_posix()
     assert cli.main(["assessment", "request", "FEA-1", "--task", "T1", "--kind", "acceptance",
-                     "--attempt", "1", "--result", result, "--exit-code", "1", "--failed", "test_a",
+                     "--attempt", "1", "--result", result, "--exit-code", "7", "--failed", "test_a",
                      "--implementer-session", "writer", "--project", str(tester.root)]) == 0
     assert tester.run() != 0 and len(tester.calls) == 1
     assert tester.out.read_text().startswith("RESULT: FAIL")
@@ -120,3 +120,90 @@ def test_full_gate_retains_failed_run_for_assessment(tester, monkeypatch):
                      "--task", "gate", "--kind", "full", "--attempt", "1", "--assignment-task", "T1",
                      "--result", record["result"]["path"], "--exit-code", "7", "--failed", "first",
                      "--failed", "second", "--implementer-session", "writer"]) == 0
+
+
+@pytest.mark.parametrize("mode", ["off", "report"])
+def test_native_tester_is_a_guarded_job(tester, mode):
+    from swfactory.gitutil import run_git
+    config = tester.config
+    if mode == "off":
+        config.write_text(config.read_text().replace("report", mode))
+        subprocess.run(["git", "-c", "user.email=demo@example.com", "-c", "user.name=Demo",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "Update evidence mode",
+                        "--", "sw-factory.yaml"], cwd=tester.root, check=True)
+    head = run_git(tester.root, "rev-parse", "HEAD")
+    freeze(tester.work, load_project_config(config), "T2", 1, "claude", "claude", head,
+           ["lens-correctness"])
+    key = "T2:r1:tester:tester-1"
+
+    def command(*args):
+        return cli.main([*args, "--project", str(tester.root)])
+
+    native = ["role", "evidence", "FEA-1", "--assignment", key, "--session", "tester", "--phase"]
+    assert command("session", "begin", "FEA-1", "--assignment", key) == 0
+    assert command(*native, "start") == 0
+    assert command("session", "release", "FEA-1", "--note", "early") == 1
+    reply = tester.root.parent / "reply.md"
+    reply.write_text("RESULT: PASS\nobserved marker")
+    assert command(*native, "finish", "--session", "other", "--reply", str(reply)) == 1
+    assert command(*native, "finish", "--reply", str(reply)) == 0
+    assert command("session", "end", "FEA-1", "--assignment", key) == 0
+    assert command("session", "release", "FEA-1", "--note", "complete") == 0
+    assert command("session", "acquire", "FEA-1", "--host", "codex", "--session", "successor") == 0
+    assert (tester.work / "reviews/T2-tester-1.md").read_bytes() == reply.read_bytes()
+    if mode == "report":
+        record = json.loads((tester.work / "assignments/T2/r1/tester--tester-1/attempt-1.json").read_bytes())
+        assert record["session"] == "tester" and record["run"] and record["allowed"]
+
+
+def test_failed_tester_needs_actual_exit_code(tester):
+    tester.text = "RESULT: FAIL\nFAILED test_a\n"
+    assert tester.run() == 1
+    assert not (tester.work / "checks/T1-acceptance-1.json").exists()
+
+
+def test_each_failed_gate_command_remains_assessable(tester, monkeypatch):
+    from swfactory import assessment_cli, assessments, gate_capture
+    from swfactory.locate import find_project
+    from swfactory.workitems import find_work_item
+
+    paths = find_project(tester.root)
+    item = find_work_item(tester.root, "FEA-1")
+    commits = {"lib": "a" * 40, "app": "b" * 40}
+    monkeypatch.setattr(assessment_cli, "tested_commits", lambda *_: commits)
+    monkeypatch.setattr(assessment_cli, "tested_changes", lambda *_: dict.fromkeys(commits, "clean"))
+    checks = gate_capture.FailedChecks(paths, item)
+    from swfactory import mergegate
+    import sys
+    commands = {name: SimpleNamespace(builds="allow", verify_full=(
+        f'"{sys.executable}" -c "print(\'FAILED test_a\'); raise SystemExit({code})"'
+    )) for name, code in (("app", 7), ("lib", 2))}
+    monkeypatch.setattr(mergegate, "target_settings", lambda cfg, name: commands[name])
+    results = mergegate._verify_targets(paths, None, ["app", "lib"], True, True, checks.collect)
+    assert len(results) == 2 and all(not check.ok for check in results)
+    checks.publish()
+    assert assessments.pending(tester.work, tester.root) == ["gate-full-1"]
+    capture = json.loads((tester.work / "checks/gate-full-1.json").read_bytes())
+    assert capture["failed"] == ["group1::test_a", "group2::test_a"]
+    result = capture["result"]["path"]
+    raw = (tester.root / result).read_text()
+    assert "exit 7" in raw and "exit 2" in raw
+    args = ["assessment", "request", "FEA-1", "--project", str(tester.root),
+            "--task", "gate", "--kind", "full", "--attempt", "1", "--assignment-task", "T1",
+            "--result", result, "--exit-code", "7", "--failed", "group2::test_a", "--implementer-session", "writer"]
+    assert cli.main(args) == 1
+    assert cli.main(args + ["--failed", "group1::test_a"]) == 0
+
+
+def test_failed_milestone_uses_its_own_capture(tester, monkeypatch):
+    from swfactory import gate_capture, review_gate
+    from swfactory.locate import find_project
+
+    monkeypatch.setattr(review_gate, "latest_code", lambda _: {"artifact": "M2-T1"})
+    item = SimpleNamespace(id="EPIC-2", track="epic", path=tester.work)
+    checks = gate_capture.FailedChecks(find_project(tester.root), item)
+    checks.collect(3, b"build step crashed")
+    checks.publish()
+    capture = json.loads((tester.work / "checks/gate-m2-full-1.json").read_bytes())
+    assert capture["task"] == "gate-m2" and capture["failed"] == ["verify-full"]
+    assert not (tester.work / "checks/gate-full-1.json").exists()

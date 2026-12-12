@@ -719,7 +719,8 @@ def _verify_targets(
         for labelled in [[path] for path in group] if command is None else [group]:
             label = ", ".join(labelled)
             ok, detail = _run_verify(
-                command, paths.root, "ask" if asks[command] else "allow", run_verify, builds_approved, label, capture
+                command, paths.root, "ask" if asks[command] else "allow", run_verify, builds_approved, label,
+                (lambda status, data: capture(status, data, labelled)) if capture else None
             )
             checks.append(GateCheck("verify-full" if one_for_all else f"verify-full {label}", ok, detail))
     return checks

@@ -131,8 +131,13 @@ def _binding(resolve: Resolver, key, output=None):
         raise ValueError("assignment needs a designated output")
     if output is not None and str(output) != row["output"]:
         raise Refused("output differs from the assignment")
+    return dict(output=row["output"], digest=job_digest(row))
+
+
+def job_digest(row) -> str:
+    """Digest the exact resolved inputs saved at job start."""
     data = json.dumps(row, sort_keys=True, allow_nan=False).encode()
-    return dict(output=row["output"], digest=hashlib.sha256(data).hexdigest())
+    return hashlib.sha256(data).hexdigest()
 
 
 def _matches(row, binding):
@@ -231,8 +236,6 @@ class Session:
             raise Refused(f"{self.item}: missing or stale SW_FACTORY_SESSION or SW_FACTORY_RUN")
         if self.check_lead:
             self.last_lead = self.check_lead(owner["host"], owner["session"])
-            if self.last_lead and self.last_lead["status"] != "off":
-                owner["evidence"] = self.last_lead
         return ("lead" if actor is owner else "worker"), actor
 
     def _require_lead(self, state):
@@ -281,6 +284,11 @@ class Session:
                 active = state["jobs"].get(native)
                 if not active or active["kind"] != "native" or active["run"] != owner["run"]:
                     raise Refused("session begin is required for this native assignment")
+                if native.split(":")[2:3] == ["tester"]:
+                    owner = dict(owner, native_job_digest=active["digest"])
+            # Keep the acquisition sample in session state. Native publication uses this operation's sample.
+            if self.last_lead and self.last_lead["status"] != "off":
+                owner = dict(owner, evidence=self.last_lead)
             yield owner
 
     def register(self, worker, assignment, resolve):
@@ -369,6 +377,24 @@ class _Job:
                     or not _matches(self.record, _binding(self.resolve, self.key))):
                 raise Refused("stale job, identity or assignment changed")
             yield actor
+
+
+def save_observation(records, item, action, sample):
+    """Keep an immutable operation sample outside the checkout and the gate input snapshot."""
+    if any((path / ".git").exists() for path in (records, *records.parents)):
+        common = run_git(records, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        folder = Path(common) / "sw-factory" / "lead-evidence" / item.id
+    else:
+        # Projects not initialized in Git have neither a common directory nor a clean-tree gate.
+        folder = item.path / "lead-evidence"
+    folder.mkdir(parents=True, exist_ok=True)
+    when = datetime.now(timezone.utc)
+    name = f"{when:%Y%m%dT%H%M%S%fZ}-{uuid.uuid4().hex}.json"
+    # Only the normalized model/effort observation belongs here. Never persist a run or grant.
+    observation = {k: sample["observation"].get(k) for k in ("source", "model", "effort", "observed_at")}
+    safe = {k: sample[k] for k in ("requested", "observed", "discrepancies", "status", "host", "session_sha256")}
+    _replace(folder / name, dict(item=item.id, action=action, at=when.isoformat(),
+                                  evidence=dict(safe, observation=observation)))
 
 
 def record_lock(work: Path, path: Path):

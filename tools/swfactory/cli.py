@@ -707,6 +707,9 @@ def _cmd_gate(args: argparse.Namespace) -> int:
                 raise Refused("review changed while the gate ran")
             if cfg.orchestration is not None and not hasattr(args, "gate_job"):
                 session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
+            if cfg.orchestration is not None:
+                owner = args.gate_job.session if hasattr(args, "gate_job") else None
+                session_cli.record_lead(paths, item, args, owner, "gate_publish")
             path = write_gate_report(item.path, report)
             if failures:
                 failures.publish()
@@ -994,6 +997,7 @@ def build_parser() -> argparse.ArgumentParser:
     evidence.add_argument("--session", required=True)
     evidence.add_argument("--failed", action="store_true", help="close a failed host attempt without a reply")
     evidence.add_argument("--metadata", type=Path)
+    evidence.add_argument("--reply", type=Path, help="external native tester reply on finish")
     evidence.add_argument("--project", type=Path)
     preview = role_commands.add_parser("preview", help="show a proposed team without running it")
     preview.add_argument("--host", required=True, choices=get_args(Vendor))
@@ -1483,6 +1487,8 @@ def _dispatch(args, handler):
                             if (handler == _cmd_freeze or args.decision or not row
                                     or row["round"] != args.round):
                                 raise
+                        else:
+                            session_cli.record_lead(paths, item, args, session, "freeze")
                     if handler == _cmd_freeze:
                         print(json.dumps(row, indent=2))
                         return 0
@@ -1494,11 +1500,12 @@ def _dispatch(args, handler):
                     raise ValueError("review flags conflict with the frozen round")
                 return session_cli.role_run(args, paths, item, session, handler)
             if handler == _cmd_gate:
-                return session_cli.gate(args, paths, item, session, handler) if session else handler(args)
+                return session_cli.gate(args, paths, item, session, handler)
             native = args.assignment if handler == session_cli.native_evidence else None
             with session.mutation(native=native) if session else contextlib.nullcontext() as lead:
                 if handler == session_cli.native_evidence:
                     return session_cli.native_evidence(args, paths, item, lead)
+                session_cli.record_lead(paths, item, args, session, handler.__name__.removeprefix("_cmd_"))
                 return handler(args)
     return handler(args)
 

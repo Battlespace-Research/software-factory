@@ -11,7 +11,7 @@ import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
-from swfactory import assessments as a, evidence
+from swfactory import assessments as a, evidence, session_cli
 from swfactory.adapters import plan_command, run_invocation
 from swfactory.assignments import active_assignment, digest, implementation
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
@@ -48,6 +48,7 @@ def add_commands(commands):
             cmd.add_argument("--decision", help="owner attribution decision for ambiguous earlier work")
             cmd.add_argument("--baseline", help="records-relative baseline log, if outside expected failures")
             cmd.add_argument("--base-commit")
+            cmd.add_argument("--baseline-target", help="target key when the tested map has several targets")
         if action == "record":
             cmd.add_argument("--input", type=Path, required=True)
         cmd.set_defaults(handler=command)
@@ -113,18 +114,31 @@ def _capture(paths, item, args, actor, session, stem):
         with tempfile.TemporaryDirectory(prefix="sw-factory-check-") as folder:
             inventory = Path(folder) / "failed.json"
             env = dict(os.environ, SW_FACTORY_FAILURES_FILE=str(inventory))
-            result = subprocess.run(args.check, cwd=paths.root, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-            failed = a.failure_ids(result.stdout) if result.returncode else []
-            if result.returncode and inventory.is_file():
-                failed = json.loads(inventory.read_bytes())
+            try:
+                result = subprocess.run(args.check, cwd=paths.root, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+            except FileNotFoundError as err:
+                raise a.Refused(f"cannot launch {args.check[0]!r}: executable not found. "
+                                "For shell syntax supply the shell and its arguments after --check.") from err
+            supplied = bool(result.returncode and inventory.is_file())
+            if supplied:
+                try:
+                    failed = json.loads(inventory.read_text(encoding="utf-8-sig"))
+                    a.validate_inventory(failed)
+                    a.require(failed, "empty failure inventory")
+                except (OSError, ValueError, a.Refused) as err:
+                    raise a.Refused("SW_FACTORY_FAILURES_FILE requires a nonempty JSON array "
+                                    "of unique failed test or stage IDs") from err
+            else:
+                failed = (a.failure_ids(result.stdout) or [args.kind]) if result.returncode else []
         with job.publish() if job else nullcontext():
             a.require(resolve(stem) == before and not receipt.exists(), "tested state changed during check")
+            session_cli.record_lead(paths, item, args, session, "assessment_capture_finish")
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(result.stdout)
             saved = a.save_capture(records, item, stem, args.result, result.returncode, failed,
-                                   before["commits"], before["changes"])
+                                   before["commits"], before["changes"], runner_inventory=supplied)
             return dict(saved, capture=str(receipt))
 
 
@@ -198,13 +212,16 @@ def _evidence_row(work, snap):
 def _prompt(records, failure):
     text = (factory_home() / "prompts/failure-assessment.md").read_text(encoding="utf-8")
     data = {k: failure[k] for k in ("task", "kind", "attempt", "commits", "changes", "failed", "exit_code")}
+    if failure.get("inventory"):
+        data["inventory"] = dict(failure["inventory"], failed=failure["failed"], targets=failure.get("targets"))
     for name in ("result", "baseline"):
         source = failure[name]
         if source:
             raw = a.decode(a.evidence_file(records, source["path"]).read_bytes())
             if name == "baseline":
                 raw = {n: line for n, line in enumerate(raw.splitlines(), 1)
-                       if any(test in line for test in failure["failed"])}
+                       if any((test.partition("::")[2] if failure.get("targets") else test) in line
+                              for test in failure["failed"])}
             data[name] = dict(source, text=raw)
     return text + "\n" + json.dumps(data, ensure_ascii=False)
 
@@ -260,6 +277,7 @@ def _run(paths, item, args, session, actor, stem):
                 result = run_invocation(inv, binding, prompt, staged, capture_evidence=True)
                 with job.publish() if job else nullcontext():
                     a.require(snap == resolve(stem) and a.read(receipt).get("token") == token, "stale assessment")
+                    session_cli.record_lead(paths, item, args, session, "assessment_run_finish")
                     proposal = _proposal(work, paths.records, snap, result, staged, token)
                     if enabled:
                         outcome = evidence.finish(work, ctx, lead=lead_sample(), observation=result.observation, output=a.encode(proposal))
@@ -270,12 +288,12 @@ def _run(paths, item, args, session, actor, stem):
                                           proposal=digest(proposal)), replace=True)
             finally:
                 if enabled and not closed:
-                    # Never publish a stale result. A superseding invocation owns its own evidence.
-                    try:
-                        evidence.finish(work, ctx, observation=result.observation if result else None, success=False)
-                    except ValueError:
-                        if a.read(receipt).get("token") == token:
-                            raise
+                    # An invalidated job cannot close its own attempt after another lead takes over.
+                    with job.publish() if job else nullcontext():
+                        a.require(snap == resolve(stem) and a.read(receipt).get("token") == token,
+                                  "stale assessment")
+                        evidence.finish(work, ctx, lead=lead_sample(),
+                                        observation=result.observation if result else None, success=False)
     return dict(input=str(output))
 
 
@@ -305,6 +323,9 @@ def _command(args):
     session = checked_session(paths, item) if settings.get("ownership") else None
     with session.mutation() if session else nullcontext(_local_actor(cfg, args)) as actor:
         a.require(settings["verification"] != "required", "lead verification is unavailable")
+        session_cli.record_lead(paths, item, args, session, "assessment_" + args.action)
+        # A refreshed observation is checked separately from the stable authority.
+        actor = {k: actor[k] for k in ("session", "run", "host", "app") if k in actor}
         if args.action == "request":
             return _request(paths, item, cfg, args)
         if args.action == "record":

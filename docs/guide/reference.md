@@ -269,7 +269,10 @@ another attempt and retains both requested bindings.
 Set `SW_FACTORY_LEAD_METADATA` to a local JSON file with the same four fields
 described below to relay the lead's host observation. The factory reads it during
 acquisition and guarded commands. Compare discrepancies on standard error and
-the stored lead observations. Relayed fields never count as direct proof.
+the stored lead observations. The acquisition record keeps the first sample.
+Guarded operations retain sanitized observations in `sw-factory/lead-evidence/<ID>/`
+under the records repository's Git common directory. Relayed fields never count
+as direct proof. Keep separate sessions for all native votes in one panel.
 
 For host-managed reviews in off or report mode, freeze the round first.
 Use a distinct native reviewer on its own host. Gemini always requires agy.
@@ -344,8 +347,26 @@ its reply. The factory checks the job and checkout again before saving it. A
 successful dispatch can deliver a failing test. Check the first line for
 `RESULT: PASS`, `RESULT: FAIL` or `RESULT: INCOMPLETE`. In report mode the
 tester evidence lives under `assignments/T1/r1/tester--tester-1/`. It has no
-panel vote. For a native tester use the host's separate tester and capture its
-actual acceptance command as described below.
+panel vote. Never substitute a native reply for a command-only assignment.
+
+For a native tester on the matching host, reserve a job with the current
+assignment before spawning the tester. For example, `T1:r1:tester:tester-1`
+identifies T1, round one and report one. Use a separate tester session and
+save its reply in external staging. Start and finish the attempt in both off
+and report modes. With ownership off, omit begin and end and identify the
+actual lead with `SW_FACTORY_HOST` and `SW_FACTORY_SESSION`.
+
+```console
+sw-factory session begin FEA-1 --assignment T1:r1:tester:tester-1
+sw-factory role evidence FEA-1 --assignment T1:r1:tester:tester-1 --phase start --session TESTER
+sw-factory role evidence FEA-1 --assignment T1:r1:tester:tester-1 --phase finish --session TESTER --reply ../report.md
+sw-factory session end FEA-1 --assignment T1:r1:tester:tester-1
+```
+
+On a failed check include `RESULT: FAIL`, a separate `EXIT CODE: 7` line using
+the actual nonzero code, the original command output and each failed ID in
+the tester reply. If the worker stops without a reply, finish with `--failed`
+in place of `--reply`. End the job after it stops. An active job blocks release.
 
 ## Independent failure assessment
 
@@ -369,7 +390,15 @@ project or records home in either layout.
 
 Capture the actual command when you run it. The last option, `--check`,
 takes the executable and its arguments. It runs from the product root and
-returns the check's own exit code. A quick example follows.
+returns the check's own exit code. Read `exit_code` from the JSON on stdout.
+A refusal or command error has no capture JSON. This distinguishes it from a
+check that exits 1 or 2. Capture runs an executable with arguments. For a
+configured shell command pass its existing shell explicitly, for example
+`--check sh -c "build && test-app"` on Unix or `--check cmd.exe /d /c "npm test"`
+on Windows. Keep generated reports in external or ignored folders. If a
+check changes product files, including new untracked files, the factory
+cannot attribute it to the original checkout. Keep a separate raw log for
+diagnosis in that case. A quick example follows.
 
 ```console
 sw-factory assessment capture FEA-1 --task T1 --kind quick --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-quick-1.log --check python -m pytest -q
@@ -378,18 +407,23 @@ sw-factory assessment capture FEA-1 --task T1 --kind quick --attempt 1 --result 
 A capture records the commits, uncommitted product changes, result path,
 log digest, exit code and failed IDs. The runner can emit `FAILED test_a`,
 `FAIL: test_a` or `ERROR test_a`. For other formats have the check write a
-UTF-8 JSON array of all failed IDs to `SW_FACTORY_FAILURES_FILE`. Choose a
+UTF-8 JSON array of all failed IDs to `SW_FACTORY_FAILURES_FILE`. This inventory
+is authoritative. With neither IDs nor an inventory, the check's kind is
+the failed stage. Use a `test_id` reference to the captured `checks/<stem>.json`
+inventory when the log lacks that ID. Choose a
 new attempt number and a new .log or .txt path for each check. Request an
 assessment before editing or committing product code. An old log alone cannot
 establish the tested revision.
 
-The command tester captures a failing report automatically, with exit code 1
-and the IDs from its failure lines. The gate saves a capture for each failed
-full verification command and prints the log path, exit code and IDs. When a
-report gives no individual IDs, the recorded stage is `acceptance` or
-`verify-full`. Use the actual report or log in the request. For a milestone
-or a native tester, run the original check through `assessment capture` with
-the corresponding kind, task and attempt.
+Both tester paths save the original failed report and its reported exit code.
+A failed full gate automatically captures all failed commands in one attempt
+and prints the log path, first nonzero exit code and complete ID list. For
+distinct command groups keep the supplied ID prefix such as `group1::test_a`.
+The log retains each group's target names, output and exit code. A failed
+Epic gate uses the milestone of the latest reviewed task, for example `gate-m1`.
+When no individual IDs appear the stage is `acceptance` or `verify-full`.
+Use the actual report or log in the request. Request assessment before
+retrying. A newer failed attempt supersedes the earlier one.
 Use the saved assignment of the implementing task and the actual implementer's
 session. For a quick failure before review round one, use `--author openai` or
 `--author claude` with the implementing vendor. Name the log
@@ -415,7 +449,9 @@ Use records-relative paths for `--result` and `--baseline`. The default baseline
 is `sw-factory/baseline/expected-failures.md` if it exists. To cite a saved result
 on a base revision, supply `--baseline PATH --base-commit SHA` together. The file
 must identify that full commit on a separate `Base commit SHA` line and
-explicitly mark the cited ID as failed.
+explicitly mark the cited ID as failed. The base must be in the applicable
+target's history at or before its recorded start or common base. With several
+targets, identify the one tested by the baseline with `--baseline-target PATH`.
 
 The reviewer returns one entry per failure. Each cites a supplied file by test ID
 or an inclusive, one-based line range. Each includes an explanation and next action.

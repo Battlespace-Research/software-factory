@@ -77,7 +77,11 @@ Follow the tdd skill.
 ### If a quick check or tester acceptance check fails
 
 When `orchestration.failure_review` is configured, the lead requests an independent
-assessment for every failed attempt, including checks in fix rounds and section 6.
+assessment for each failure before another attempt, including checks in fix rounds and section 6.
+A later failed attempt supersedes the earlier one. Read capture JSON for the actual exit code.
+For shell syntax pass the configured shell after `--check`, such as `sh -c` or
+`cmd.exe /d /c` with the original command as one argument. Write generated
+reports outside the checkout or under an ignored directory.
 Preserve the original exit code and the full output in a separate file for each
 attempt under the work item. Name each failed test or stage with a separate
 `--failed`. Use the saved implementing task, its actual session, and the tested
@@ -147,7 +151,7 @@ Don't start a round numbered above `review.max_rounds` on your own, except the o
    - `<commits>`: the full SHAs that `git rev-list --reverse --first-parent <start>..HEAD` prints, joined by single spaces: oldest first, HEAD last. The last one is the **pinned commit** the tester tests, and its report names it.
    - `<verify.quick>`: the quick verify command, quoted for your shell. Then open the brief and check that its "Verify command" and "Acceptance check" lines show the commands exactly as written; if your shell changed them (quotes, `$`, `%`), correct those lines with your file-writing tool.
    - `<check>`: the acceptance check the plan's task names, or `none`. Before you start the tester, read the header or usage text of each script the brief runs and make sure the brief runs it where and how that text says (another operating system, a container, a shell).
-4. **Start the tester.** With orchestration enabled use `sw-factory role resolve tester --host <vendor> --item <ID> --artifact <task>`. For a command tester, run `sw-factory role run tester --host <vendor> --item <ID> --artifact <task> --round <N> --attempt <try> --prompt <staging>/<task>-tester-brief-<try>.md --out <report>` from the product root. The report is `reviews/<task>-tester-<try>.md` under this item. In the brief require the complete reply with one `FAILED test_id` line per failure and no project writes. Inspect the actual report verdict even on exit 0. A captured failure uses this report as `--result` and 1 for `--exit-code`. For native testers, use the independent subagent below and have the lead capture the acceptance command when failure assessment is enabled. Follow the ordinary retry policy and never substitute another tester for a refused assignment.
+4. **Start the tester.** With orchestration enabled use `sw-factory role resolve tester --host <vendor> --item <ID> --artifact <task>`. For a command tester, run `sw-factory role run tester --host <vendor> --item <ID> --artifact <task> --round <N> --attempt <try> --prompt <staging>/<task>-tester-brief-<try>.md --out <report>` from the product root. The report is `reviews/<task>-tester-<try>.md` under this item. In the brief require the complete reply with one `FAILED test_id` line per failure and no project writes. Inspect the actual report verdict even on exit 0. On a failure require `EXIT CODE: N` on a separate line with the actual nonzero code and the full command output. Supply that code and the original report for assessment. For a native tester follow the [native tester procedure](../../docs/guide/reference.md#running-the-independent-tester). Reserve the frozen key `<task>:r<N>:tester:tester-<try>` with session begin when owned, use role evidence start and finish with the separate tester session and a staged `--reply`, then end the job. Follow the ordinary retry policy and never substitute another tester for a refused assignment.
 
    For projects without orchestration, start the tester as `sw-factory role resolve tester --host <vendor> --project .` says:
    - `subagent`: spawn `bsri-sw-factory:` plus the name `invocation.agent` prints, here `bsri-sw-factory:tester` (`invocation.agent` prints the bare name, which can resolve to another plugin's or the user's own agent; spawn the bare name only when the factory's `agents/` files are installed directly, not through the plugin), with model `invocation.model_alias`, giving it the brief's text as its task.

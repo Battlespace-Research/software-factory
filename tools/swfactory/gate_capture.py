@@ -1,10 +1,29 @@
-"""Retain each failed full verification under the same publication guard as the gate."""
+"""Retain full verification failures under the gate's publication guard."""
 from __future__ import annotations
 
+import re
 import sys
 
 from swfactory import assessment_cli, assessments
 from swfactory.sessions import Refused
+
+
+def _failure_log(failed, commits):
+    """One gate attempt covers every command. Keep unmodified output and exit status per command."""
+    if len(failed) == 1 and set(failed[0][2]) == set(commits):
+        status, data, targets = failed[0]
+        ids = assessments.failure_ids(data) or ["verify-full"]
+        return status, data, ids, None
+    chunks, by_target = [], {}
+    for n, (status, data, targets) in enumerate(failed, 1):
+        prefix = f"group{n}"
+        chunks.append(f"\n[{prefix}, targets {targets}, exit {status}, bytes {len(data)}]\n".encode())
+        chunks.extend((data, b"\n"))
+        for name in assessments.failure_ids(data) or ["verify-full"]:
+            key = f"{prefix}::{name}"
+            chunks.append(f"FAILED {key}\n".encode())
+            by_target[key] = targets
+    return failed[0][0], b"".join(chunks), list(by_target), by_target
 
 
 class FailedChecks:
@@ -13,13 +32,21 @@ class FailedChecks:
         self.item = item
         self.before = self._snapshot()
         self.failed = []
+        self.task = "gate"
+        if item.track == "epic":
+            from swfactory.review_gate import latest_code
+            task = latest_code(item.path)["artifact"]
+            match = re.fullmatch(r"M([1-9]\d*)-T[1-9]\d*[a-z]?", task)
+            if not match:
+                raise Refused("identify the Epic milestone before verification")
+            self.task = "gate-m" + match[1]
 
     def _snapshot(self):
         commits = assessment_cli.tested_commits(self.paths, self.item)
         return commits, assessment_cli.tested_changes(self.paths, commits)
 
-    def collect(self, status: int, data: bytes):
-        self.failed.append((status, data))
+    def collect(self, status: int, data: bytes, targets=None):
+        self.failed.append((status, data, targets or list(self.before[0])))
 
     def publish(self):
         if not self.failed:
@@ -32,13 +59,13 @@ class FailedChecks:
         if folder.resolve() != folder:
             raise Refused("unexpected gate evidence destination")
         folder.mkdir(exist_ok=True)
-        numbers = [int(p.stem.split("-")[-1]) for p in (work / "checks").glob("gate-full-*.json")]
-        for attempt, (status, data) in enumerate(self.failed, max(numbers, default=0) + 1):
-            stem = f"gate-full-{attempt}"
-            path = folder / f"{stem}.log"
-            with path.open("xb") as log:
-                log.write(data)
-            failed = assessments.failure_ids(data) or ["verify-full"]
-            relative = path.relative_to(self.paths.records).as_posix()
-            assessments.save_capture(self.paths.records, self.item, stem, relative, status, failed, commits, changes)
-            print(f"Failed check {relative} (exit {status}, IDs {failed})", file=sys.stderr)
+        numbers = [int(p.stem.split("-")[-1]) for p in (work / "checks").glob(f"{self.task}-full-*.json")]
+        stem = f"{self.task}-full-{max(numbers, default=0) + 1}"
+        path = folder / f"{stem}.log"
+        status, data, failed, targets = _failure_log(self.failed, commits)
+        with path.open("xb") as log:
+            log.write(data)
+        relative = path.relative_to(self.paths.records).as_posix()
+        assessments.save_capture(self.paths.records, self.item, stem, relative, status, failed, commits, changes,
+                                 targets=targets)
+        print(f"Failed check {relative} (exit {status}, IDs {failed})", file=sys.stderr)

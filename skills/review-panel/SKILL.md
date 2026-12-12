@@ -16,7 +16,7 @@ Render one separate external brief per reviewer. Include only that reviewer's
 prior report. Pass the item, artifact, round and reviewer ID to each role run.
 Use the usual output for primary and append `--<id>` before the extension
 for peers. For a native reviewer use role evidence start and finish even in off
-mode, omitting metadata when off. Gemini always requires its command adapter.
+mode, omitting metadata when off. Use a distinct session for each vote. Gemini always requires its command adapter.
 Retry only the affected vote. Carry named objections into same-round retries.
 Any change of categories, selection rules or roster needs an owner decision
 naming the artifact, new round and exact change digest printed by the CLI. Preserve the prior attempt archive.

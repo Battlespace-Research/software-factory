@@ -10,14 +10,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-from swfactory.assignments import code_identity, latest, current_policy, same_revision
+from swfactory.assignments import artifact_dir, code_identity, latest, current_policy, same_revision
 from swfactory import roster, evidence
 from swfactory.mergegate import GATE_FILE
 from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
 from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import find_project
-from swfactory.sessions import HOSTS, Refused, Session, record_lock
+from swfactory.sessions import HOSTS, Refused, Session, record_lock, save_observation
 from swfactory.targets import target_folder, target_heads
 from swfactory.workitems import find_work_item
 
@@ -51,16 +51,8 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _root_product(paths):
-    """Compare the product independently of commits to unrelated factory work folders."""
-    root = paths.root.resolve()
-    records = paths.records.resolve()
-    scope = ["--", "."]
-    if root == records:
-        scope.append(":(exclude)sw-factory/work")
-    elif records.is_relative_to(root):
-        scope.append(":(exclude,literal)" + records.relative_to(root).as_posix())
-    revision = run_git(root, "log", "-1", "--format=%H", *scope) if ref_exists(root, "HEAD") else ""
+def _working_tree(root, scope=()):
+    """Porcelain v2 includes staged object IDs. Hash unstaged and untracked content separately."""
     changes = run_git(root, "--no-optional-locks", "status", "--porcelain=v2", "--no-renames",
                       "--untracked-files=all", *scope)
     # A name and dirty flag alone miss further edits to an already dirty file.
@@ -73,6 +65,20 @@ def _root_product(paths):
         elif path.is_file():
             with path.open("rb") as stream:
                 dirty[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return changes, dirty
+
+
+def _root_product(paths):
+    """Compare the product independently of commits to unrelated factory work folders."""
+    root = paths.root.resolve()
+    records = paths.records.resolve()
+    scope = ["--", "."]
+    if root == records:
+        scope.append(":(exclude)sw-factory/work")
+    elif records.is_relative_to(root):
+        scope.append(":(exclude,literal)" + records.relative_to(root).as_posix())
+    revision = run_git(root, "log", "-1", "--format=%H", *scope) if ref_exists(root, "HEAD") else ""
+    changes, dirty = _working_tree(root, scope)
     return dict(root_branch=current_branch(root), root_revision=revision,
                 root_common=run_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"),
                 root_checkout=run_git(root, "rev-parse", "--absolute-git-dir"),
@@ -86,8 +92,8 @@ def _snapshot(paths, item):
     target_state = {}
     for name in targets:
         repo = target_folder(paths, name)
-        target_state[name] = dict(branch=current_branch(repo),
-                                  changes=run_git(repo, "--no-optional-locks", "status", "--short"))
+        changes, dirty = _working_tree(repo)
+        target_state[name] = dict(branch=current_branch(repo), changes=changes, dirty=dirty)
     return dict(branch=current_branch(paths.records),
                 records=run_git(paths.records, "rev-parse", "HEAD") if ref_exists(paths.records, "HEAD") else None,
                 targets=targets, target_state=target_state,
@@ -170,6 +176,9 @@ def assignment(paths, item, key):
         current_policy(load_project_config(paths.records / PROJECT_CONFIG), row)
     except ValueError as exc:
         raise Refused(str(exc)) from exc
+    if role == "tester":
+        from swfactory.tester_dispatch import native_assignment
+        return native_assignment(paths, item, row, reviewer)
     due, _ = roster.due(work, row)
     choices = [m for m in due.get(role, []) if m["id"] == reviewer]
     if len(choices) != 1:
@@ -307,8 +316,10 @@ def gate(args, paths, item, session, handler):
                     assignments={str(p): _sha(p) for p in (item.path / "assignments").rglob("*.json")},
                     reviews={str(p): _sha(p) for p in (item.path / "reviews").glob("*") if p.is_file()})
 
-    with session.job("gate", resolve) as job:
-        args.gate_job = job
+    with session.job("gate", resolve) if session else nullcontext() as job:
+        if job:
+            args.gate_job = job
+        record_lead(paths, item, args, session, "gate_start")
         return handler(args)
 
 
@@ -334,12 +345,21 @@ def observer_output(args):
             raise Refused("render observer prompts to an external staging folder")
 
 
+def record_lead(paths, item, args, session, action):
+    """Record a checked, guarded operation. Observer commands do not call this."""
+    sample = session.last_lead if session else getattr(args, "lead_evidence", None)
+    if sample and sample["status"] != "off":
+        save_observation(paths.records, item, action, sample)
+
+
 def _observe_lead(cfg, host, session):
     source = os.getenv("SW_FACTORY_LEAD_METADATA")
     metadata = None
     if source and cfg.orchestration["verification"] != "off":
         metadata = json.loads(Path(source).read_text(encoding="utf-8-sig"))
     result = evidence.check_lead(cfg, host, session, metadata)
+    if result["status"] != "off":
+        result.update(host=host, session_sha256=hashlib.sha256(session.encode()).hexdigest())
     if metadata is not None:
         print(json.dumps({"lead_evidence": result}, sort_keys=True), file=sys.stderr)
     return result
@@ -385,10 +405,30 @@ def _native_provider(host, binding):
         raise Refused("only a matching host-managed reviewer can submit native output")
 
 
+def claim_native_session(work, row, role, reviewer, session):
+    """One host session may retry its own vote, never answer for a second assignment."""
+    if not session or not session.strip() or session != session.strip():
+        raise Refused("expected a native reviewer session ID")
+    directory = artifact_dir(work, row["artifact"]) / "native-sessions" / f"r{row['round']}"
+    path = directory / (hashlib.sha256(session.encode()).hexdigest() + ".json")
+    if not path.resolve().is_relative_to(work.resolve()):
+        raise Refused("native reviewer claim outside the item")
+    claim = dict(assignment=row["digest"], role=role, reviewer=reviewer)
+    with record_lock(work, path):
+        if path.exists():
+            if json.loads(path.read_bytes()) != claim:
+                raise Refused("each independent assignment needs a separate native session")
+        else:
+            roster._replace(path, json.dumps(claim).encode())
+
+
 def native_evidence(args, paths=None, item=None, lead=None):
     if not item:
         raise ValueError("evidence requires an opted-in project")
     binding = assignment(paths, item, args.assignment)
+    if binding["role"] == "tester":
+        from swfactory.tester_dispatch import native_evidence as native_tester
+        return native_tester(args, paths, item, lead, binding)
     row = binding["frozen"]
     host = lead["host"] if lead else os.getenv("SW_FACTORY_HOST")
     _native_provider(host, binding)
@@ -430,6 +470,7 @@ def native_evidence(args, paths=None, item=None, lead=None):
 
             def reserve(token):
                 nonlocal record
+                claim_native_session(work, row, role, name, args.session)
                 if capture:
                     record = evidence.start(work, context(token), meta, lead=observed)
                 roster._replace(pending, json.dumps(dict(identity, token=token)).encode())
@@ -438,6 +479,7 @@ def native_evidence(args, paths=None, item=None, lead=None):
         else:
             if not current or prior != dict(identity, token=current):
                 raise Refused("no matching native attempt")
+            claim_native_session(work, row, role, name, args.session)
             data = None if args.failed else output.read_bytes()
             record = {"status": "failed" if args.failed else "complete"}
             if capture:

@@ -54,12 +54,22 @@ def test_native_claude_receipt_credits_only_matching_worker(review, mode, owned,
     args = ["role", "evidence", "FEA-9", "--assignment", key, "--project", str(root)]
     if owned:
         assert cli.main(["session", "begin", "FEA-9", "--assignment", key, "--project", str(root)]) == 0
+    meta = root.parent / "lead.json"
+
+    def relay(model):
+        if mode == "report":
+            meta.write_text(json.dumps(dict(thread_id="supervisor", model=model, reasoningEffort="high",
+                                            observed_at="2026-12-12T12:00:00Z")))
+            monkeypatch.setenv("SW_FACTORY_LEAD_METADATA", str(meta))
+
+    relay("native-start")
     start = [*args, "--phase", "start", "--session", "helper"]
     assert cli.main(start) == 0
     assert cli.main(start) == 1
     out = work / "reviews/T1-r1-correctness.md"
     out.parent.mkdir(exist_ok=True)
     out.write_text("VERDICT: PASS")
+    relay("native-finish")
     finish = [*args, "--phase", "finish", "--session"]
     assert cli.main([*finish, "another"]) != 0
     assert cli.main([*finish, "helper"]) == 0
@@ -69,6 +79,10 @@ def test_native_claude_receipt_credits_only_matching_worker(review, mode, owned,
     assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == 0
     if mode == "off":
         assert not list((work / "assignments").rglob("attempt-*.json"))
+    else:
+        attempt = json.loads((work / "assignments/T1/r1/lens-correctness--primary/attempt-1.json").read_bytes())
+        assert attempt["lead_start"]["observation"]["model"] == "native-start"
+        assert attempt["lead_finish"]["observation"]["model"] == "native-finish"
 
 
 @pytest.mark.parametrize("layout", ["in-repo", "beside"])
@@ -124,7 +138,7 @@ def test_lead_reports_are_retained_at_dispatch_and_completion(review, monkeypatc
         meta.write_text(json.dumps(dict(thread_id="supervisor", model=label, reasoningEffort="low",
                                         observed_at="2026-12-12T12:00:00Z", transcript="discard-me")))
 
-    report("at-start")
+    report("acquisition")
     if owned:
         cfg = root / "sw-factory.yaml"
         cfg.write_text(cfg.read_text().replace("orchestration:\n", "orchestration:\n  ownership: true\n"))
@@ -132,8 +146,10 @@ def test_lead_reports_are_retained_at_dispatch_and_completion(review, monkeypatc
         assert cli.main(["session", "acquire", "FEA-9", "--host", "codex", "--session", "supervisor",
                          "--project", str(root)]) == 0
         acquired = json.loads(capsys.readouterr().out)
-        assert acquired["owner"]["evidence"]["observation"]["model"] == "at-start"
+        assert acquired["owner"]["evidence"]["observation"]["model"] == "acquisition"
         identify(monkeypatch, acquired["run"], "supervisor")
+
+    report("at-start")
 
     def fake(inv, role, text, stage, **kwargs):
         report("at-finish")
@@ -147,6 +163,10 @@ def test_lead_reports_are_retained_at_dispatch_and_completion(review, monkeypatc
                      "--prompt", str(prompt)]) == 0
     log = capsys.readouterr().err
     assert "at-start" in log and "at-finish" in log and "discard-me" not in log
+    if owned:
+        assert cli.main(["session", "status", "FEA-9", "--project", str(root)]) == 0
+        owner = json.loads(capsys.readouterr().out)["owner"]
+        assert owner["evidence"]["observation"]["model"] == "acquisition"
     record = json.loads((work / "assignments/T1/r1/lens-correctness--primary/attempt-1.json").read_bytes())
     for stage in ("start", "finish"):
         entry = record[f"lead_{stage}"]

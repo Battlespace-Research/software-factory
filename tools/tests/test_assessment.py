@@ -1,5 +1,6 @@
 """Assessment uses recorded inputs and an independent command. No live provider in tests."""
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,7 +51,7 @@ def case(tmp_path, monkeypatch, capsys):
 
     def invoke(invocation, role, prompt, out_path, **kwargs):
         assert invocation.sandbox == "read-only" and kwargs["capture_evidence"]
-        assert role.vendor == getattr(c, "vendor", "claude") and "test_a" in prompt
+        assert role.vendor == getattr(c, "vendor", "claude") and "failed" in prompt
         c.invoked = True
         output = getattr(c, "raw", json.dumps({"entries": c.entries}))
         out_path.write_text(output + "\n<!-- factory: sample -->\n", encoding="utf-8")
@@ -251,9 +252,9 @@ def test_new_attempt_supersedes_old(case):
     case.command("record", expected=1)
 
 
-def test_saved_base_result_and_commit(case):
+def test_saved_base_result_and_commit(case, history):
     path = case.work / "reviews/base.log"
-    sha = "b" * 40
+    sha = history.base
     path.write_text("test_a failed\ntest_b failed\ncommit " + sha, encoding="utf-8")
     relative = path.relative_to(case.root).as_posix()
     case.command("request", "--baseline", relative, "--base-commit", "c" * 40, expected=1)
@@ -541,11 +542,11 @@ def test_wide_character_logs(case):
     case.command("record")
 
 
-def test_retry_after_stale_dispatch_closes_evidence(case):
+def test_retry_after_stale_dispatch_preserves_old_evidence(case):
     case.command("request")
     case.during = lambda: case.changes.update({".": "changed"})
     case.command("run", expected=1)
-    assert assessments.read(next(case.work.rglob("attempt-1.json")))["status"] == "failed"
+    assert assessments.read(next(case.work.rglob("attempt-1.json")))["status"] == "open"
     del case.during
     case.changes["."] = "clean"
     case.command("run")
@@ -571,8 +572,8 @@ def test_execution_session_must_match_the_answer(case):
     case.command("record", expected=1, reason="lacks evidence")
 
 
-def test_only_failed_base_ids_are_eligible(case):
-    sha = "b" * 40
+def test_only_failed_base_ids_are_eligible(case, history):
+    sha = history.base
     base = case.work / "reviews/base.log"
     base.write_text("FAILED test_a\nPASSED test_b\nBase commit " + sha)
     rel = base.relative_to(case.root).as_posix()
@@ -595,3 +596,199 @@ def test_dirty_state_observes_content_of_tracked_and_new_files(tmp_path, monkeyp
     changes["diff"] = "edit two"
     three = assessment_cli.tested_changes(paths, {".": SHA})
     assert one != two and two != three
+
+
+
+@pytest.fixture
+def history(case, isolated_git_config):
+    """Two divergent branches in a disposable real product repository."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                              cwd=case.root, check=True, text=True, capture_output=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    git("switch", "-c", "unrelated")
+    git("commit", "--allow-empty", "-m", "different branch")
+    other = git("rev-parse", "HEAD")
+    git("switch", "-c", "work", "main")
+    git("commit", "--allow-empty", "-m", "tested")
+    case.commits["."] = git("rev-parse", "HEAD")
+    return SimpleNamespace(base=base, other=other)
+
+
+def test_baseline_must_belong_to_the_target_history(case, history):
+    path = case.work / "reviews/base.log"
+    relative = path.relative_to(case.root).as_posix()
+    for sha in (history.other, "f" * 40):
+        path.write_text(f"Base commit {sha}\nFAILED test_a\nFAILED test_b")
+        case.command("request", "--baseline", relative, "--base-commit", sha, expected=1)
+    (case.work / "targets.yaml").write_text(
+        f"- path: .\n  branch: work\n  base: main\n  start: {history.base}\n")
+    path.write_text(f"Base commit {history.base}\nFAILED test_a\nFAILED test_b")
+    case.command("request", "--baseline", relative, "--base-commit", history.base)
+
+
+def test_parameterized_failures_keep_complete_ids(case):
+    names = ["test_value[red pen]", "test_value[red book]"]
+    script = "print('FAILED test_value[red pen] - a');print('FAILED test_value[red book] - b');quit(1)"
+    rel, result = capture(case, script)
+    assert result["failed"] == names
+    case.command("request", "--result", rel, failed=names[:1], seed=False, expected=1)
+    case.command("request", "--result", rel, failed=names, seed=False)
+    case.entries = [dict(case.entries[0], id=name, evidence=[dict(path=rel, test_id=name)]) for name in names]
+    case.command("run")
+    case.command("record")
+
+
+@pytest.mark.parametrize("body", ["quit(6)", "print('compiler unavailable');quit(6)"])
+def test_no_failure_marker_still_records_a_citable_stage(case, body):
+    rel, result = capture(case, body, 6)
+    assert result["failed"] == ["quick"] and result["exit_code"] == 6
+    assert case.command("pending")["pending"] == ["T1-quick-1"]
+    case.command("request", "--result", rel, "--exit-code", "6", failed=["quick"], seed=False)
+    case.entries = [dict(case.entries[0], id="quick", evidence=[dict(path=rel, test_id="quick")])]
+    case.command("run", expected=1)
+    case.reviewer = "another"
+    inventory = Path(result["capture"]).relative_to(case.root).as_posix()
+    case.entries[0]["evidence"][0]["path"] = inventory
+    case.command("run")
+    case.command("record")
+
+
+def test_empty_log_cannot_prove_inventory_only_id(case):
+    script = "import os;open(os.environ['SW_FACTORY_FAILURES_FILE'],'w').write('[\"test_a\"]');quit(1)"
+    rel, result = capture(case, script)
+    assert result["failed"] == ["test_a"]
+    case.command("request", "--result", rel, failed=["test_a"], seed=False)
+    case.entries = [dict(case.entries[0], evidence=[dict(path=rel, test_id="test_a")])]
+    case.command("run", expected=1)
+    assert case.command("pending")["pending"]
+
+
+def test_metadata_timestamp_refresh_is_not_a_transfer(case, monkeypatch):
+    from swfactory.roles import profile_table
+    binding = profile_table(load_project_config(case.config), "claude").roles["author"].bindings["claude"]
+    metadata = case.root / "metadata.json"
+    monkeypatch.setenv("SW_FACTORY_LEAD_METADATA", str(metadata))
+
+    def observe(second):
+        metadata.write_text(json.dumps(dict(thread_id="lead", model=binding.model, reasoningEffort=binding.effort,
+                                            observed_at=f"2026-12-12T17:30:{second:02d}Z")))
+
+    observe(0)
+    case.command("request")
+    case.during = lambda: observe(1)
+    case.command("run")
+    observe(2)
+    case.command("record")
+
+
+def test_late_completion_after_recovery_cannot_mutate_evidence(case):
+    case.command("request")
+    snapshot = {}
+
+    def state():
+        return {p: p.read_bytes() for p in case.root.rglob("*") if p.is_file()}
+
+    def take_over():
+        case.session.recover(case.run, True, True, "recovery")
+        case.session.acquire("codex", "successor")
+        snapshot.update(state())
+
+    case.during = take_over
+    case.command("run", expected=1)
+    assert state() == snapshot
+
+
+def test_combined_target_failures_must_all_be_cited(case):
+    item = SimpleNamespace(path=case.work, id="FEA-1", track="feature")
+    case.kind, case.task = "full", "gate"
+    case.log.write_text("FAILED test_a\nFAILED test_a\n")
+    ids = {"app::test_a": "app", "group2::test_a": ["other", "lib"]}
+    case.commits = {key: str(n) * 40 for n, key in enumerate(("app", "other", "lib"), 1)}
+    case.changes = {key: "clean" for key in case.commits}
+    rel = case.log.relative_to(case.root).as_posix()
+    assessments.save_capture(case.root, item, "gate-full-1", rel, 1, list(ids), case.commits, case.changes, targets=ids)
+    case.command("request", seed=False, failed=list(ids)[:1], expected=1)
+    case.command("request", seed=False, failed=list(ids))
+    inventory = assessments.capture_path(case.work, "gate-full-1").relative_to(case.root).as_posix()
+    case.entries = [dict(case.entries[0], id=name, evidence=[dict(path=inventory, test_id=name)]) for name in ids]
+    case.command("run")
+    case.command("record")
+
+
+def test_multitarget_baseline_cannot_clear_another_group(case, history):
+    item = SimpleNamespace(path=case.work, id="FEA-1", track="feature")
+    case.kind, case.task = "full", "gate"
+    case.commits["lib"] = "a" * 40
+    case.changes["lib"] = "clean"
+    ids = {"group1::test_a": ["."], "group2::test_b": ["lib"]}
+    rel = case.log.relative_to(case.root).as_posix()
+    assessments.save_capture(case.root, item, "gate-full-1", rel, 1, list(ids), case.commits, case.changes, targets=ids)
+    baseline = case.work / "reviews/base.log"
+    baseline.write_text(f"Base commit {history.base}\nFAILED test_a\nFAILED test_b")
+    ref = baseline.relative_to(case.root).as_posix()
+    options = ["--baseline", ref, "--base-commit", history.base]
+    case.command("request", *options, seed=False, failed=list(ids), expected=1)
+    case.command("request", *options, "--baseline-target", ".", seed=False, failed=list(ids))
+    case.entries = [dict(case.entries[0], id=name, evidence=[dict(path=ref, test_id=name)]) for name in ids]
+    case.command("run", expected=1, reason="cited baseline")
+    case.reviewer = "other"
+    inventory = assessments.capture_path(case.work, "gate-full-1").relative_to(case.root).as_posix()
+    case.entries[1]["evidence"][0]["path"] = inventory
+    case.command("run")
+    case.command("record")
+
+
+def test_single_command_keeps_pytest_file_prefix(case, history):
+    item = SimpleNamespace(path=case.work, id="FEA-1", track="feature")
+    name = "suite.py::test_value[red pen]"
+    case.log.write_text("FAILED " + name)
+    rel = case.log.relative_to(case.root).as_posix()
+    assessments.save_capture(case.root, item, "T1-quick-1", rel, 1, [name], case.commits, case.changes,
+                             targets={name: ["."]})
+    baseline = case.work / "reviews/base.log"
+    baseline.write_text(f"Base commit {history.base}\nFAILED {name}")
+    ref = baseline.relative_to(case.root).as_posix()
+    case.command("request", "--baseline", ref, "--base-commit", history.base, failed=[name], seed=False)
+    case.entries = [dict(case.entries[0], id=name, evidence=[dict(path=ref, test_id=name)])]
+    case.command("run")
+    case.command("record")
+
+
+@pytest.mark.parametrize("payload", ["null", "{}", "[]", '["a","a"]', '[""]', "[5]", "{bad"])
+def test_bad_runner_inventory_does_not_consume_the_attempt(case, payload):
+    script = ("from pathlib import Path;import os;print('FAILED raw');"
+              f"Path(os.environ['SW_FACTORY_FAILURES_FILE']).write_text({payload!r});quit(7)")
+    rel, result = capture(case, script)
+    assert result is None and not (case.root / rel).exists()
+    assert not assessments.capture_path(case.work, "T1-quick-1").exists()
+
+
+def test_runner_inventory_overrides_marker_guess(case):
+    script = """import os
+from pathlib import Path
+print("FAIL\\tpkg\\t0.012s")
+print("Error: boom")
+print("ERROR    root:mod.py:12 logging")
+print("FAILED library-internal")
+Path(os.environ["SW_FACTORY_FAILURES_FILE"]).write_text('["actual[test value]"]')
+quit(7)
+"""
+    _, result = capture(case, script, 7)
+    assert result["failed"] == ["actual[test value]"]
+
+
+def test_incidental_log_lines_are_not_recognized_failures():
+    raw = b"FAIL\tpkg\t0.12s\nError: boom\nERROR    root:mod.py:12 logging\n"
+    assert assessments.failure_ids(raw) == []
+
+
+def test_missing_executable_names_the_command_and_releases_attempt(case):
+    rel = (case.work / "reviews/missing.log").relative_to(case.root).as_posix()
+    case.command("capture", "--result", rel, "--check", str(case.root / "missing-command"),
+                 expected=1, reason="missing-command")
+    assert not (case.root / rel).exists()
+    assert not assessments.capture_path(case.work, "T1-quick-1").exists()

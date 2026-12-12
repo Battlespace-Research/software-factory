@@ -59,11 +59,16 @@ def _checked_receipt(path, row, role, reviewer):
     record = json.loads(path.read_bytes())
     if not isinstance(record, dict) or not record.get("attempt"):
         raise ValueError("invalid review receipt")
+    # Open attempts carry prior objections. Completed attempts also include any
+    # newly raised blockers, even if the report later disappears.
+    key = "outstanding" if "output" in record and "outstanding" in record else "pending"
     try:
-        pending = {value["id"]: Finding(**value) for value in record.get("pending", [])}
+        pending = {value["id"]: Finding(**value) for value in record.get(key, [])}
     except (KeyError, TypeError):
         raise ValueError("invalid pending findings") from None
-    expected = _binding(row, role, reviewer, record["attempt"], pending)
+    expected = _binding(row, role, reviewer, record["attempt"])
+    if key in record:
+        expected[key] = [asdict(f) for f in pending.values()]
     if "output" in record:
         expected["output"] = record["output"]
     if record != expected:
@@ -99,15 +104,10 @@ def begin_attempt(work: Path, row: dict, role: str, reviewer: str, *, reserve=No
         token = uuid.uuid4().hex
         pending = {}
         if receipt.exists() and role != "lens-" + MAINTAINABILITY:
-            # Check the outgoing evidence before reserve makes a new attempt current.
             old, pending = _checked_receipt(receipt, row, role, reviewer)
-            if "output" in old:
-                try:
-                    review = _credit(work, row, role, reviewer, DEFAULT_NIT_CAP, old)
-                except (FileNotFoundError, ValueError):
-                    pass  # An invalid vote cannot resolve earlier findings.
-                else:
-                    _reconcile(pending, review)
+            if "output" in old and "outstanding" not in old:
+                # Upgrade older receipts before reserving new evidence.
+                _update_outstanding(work, row, role, reviewer, old, pending)
         if reserve:
             reserve(token)
         prior = [p for p in (receipt, path) if p.exists()]
@@ -125,11 +125,15 @@ def begin_attempt(work: Path, row: dict, role: str, reviewer: str, *, reserve=No
 def finish_attempt(work: Path, row: dict, role: str, reviewer: str, token: str, output: bytes) -> Path:
     """The caller checks authority, target, current policy and evidence before publishing."""
     with _slot(work, row, role, reviewer) as (path, receipt):
-        binding, _ = _checked_receipt(receipt, row, role, reviewer)
+        binding, pending = _checked_receipt(receipt, row, role, reviewer)
         if binding["attempt"] != token or "output" in binding:
             raise ValueError(f"superseded or duplicate attempt for {role}/{reviewer}")
         _replace(path, output)
         binding["output"] = hashlib.sha256(output).hexdigest()
+        if role != "lens-" + MAINTAINABILITY:
+            _update_outstanding(work, row, role, reviewer, binding, pending)
+            binding.pop("pending", None)
+            binding["outstanding"] = [asdict(f) for f in pending.values()]
         _replace(receipt, json.dumps(binding).encode())
         return path
 
@@ -169,9 +173,22 @@ class _History:
         return {k: v for k, v in run.items() if k not in carried}, carried
 
 
+class _LostReport(ValueError):
+    """A pre-snapshot receipt cannot reconstruct the missing review, even in a later round."""
+
+
 def _credit(work, row, role, name, nit_cap, receipt):
     path = report_path(work, row, role, name)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != receipt.get("output"):
+    legacy = "output" in receipt and "outstanding" not in receipt and role != "lens-" + MAINTAINABILITY
+    try:
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as err:
+        if legacy:
+            raise _LostReport(f"restore {path.name} before replacing its vote") from err
+        raise
+    if checksum != receipt.get("output"):
+        if legacy:
+            raise _LostReport(f"restore {path.name} before replacing its vote")
         raise ValueError("stale report or incorrect assignment")
     if row["policy"].get("verification") in ("report", "required"):
         from swfactory.evidence import accepted
@@ -183,6 +200,16 @@ def _credit(work, row, role, name, nit_cap, receipt):
     if len({p.id for p in review.prior}) != len(review.prior):
         raise ValueError("duplicate earlier finding status")
     return review
+
+
+def _update_outstanding(work, row, role, reviewer, binding, pending):
+    try:
+        review = _credit(work, row, role, reviewer, DEFAULT_NIT_CAP, binding)
+    except _LostReport:
+        raise
+    except ValueError:
+        return  # An invalid answer cannot resolve earlier findings. It remains retryable.
+    _reconcile(pending, review)
 
 
 def _reconcile(pending, review):
@@ -215,6 +242,8 @@ def _collect(work, row, history, nit_cap, fresh=False):
                 receipt, prior = _checked_receipt(_receipt(work, row, *key), row, *key)
                 pending.update(prior)
                 review = _credit(work, row, *key, nit_cap, receipt)
+            except _LostReport:
+                raise
             except FileNotFoundError:
                 result.missing.append(label)
                 outcomes.append(f"- {label}: MISSING")
