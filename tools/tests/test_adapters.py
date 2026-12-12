@@ -328,6 +328,16 @@ def test_a_run_that_produces_no_text_is_a_failure(tmp_path, table, fake_cli):
 def test_timeout_is_a_failure_and_kills_the_whole_process_tree(tmp_path, table, fake_cli, monkeypatch):
     # The fake runs behind a shim process (cmd.exe on Windows), creates the marker 3 s after it has read
     # the prompt, then sleeps a minute. Killing only the shim would leave it running to create the marker.
+    # Some Windows tester accounts may stop their own job but cannot use taskkill.
+    if os.name == "nt":
+        run = subprocess.run
+
+        def no_taskkill(argv, *args, **kwargs):
+            if argv[0] == "taskkill":
+                return subprocess.CompletedProcess(argv, 1, stderr=b"Access denied")
+            return run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", no_taskkill)
     marker_after_s = 3
     marker = tmp_path / "still-running.txt"
     fake_cli.mode("sleep")
@@ -864,3 +874,97 @@ def test_stamp_unchanged_when_check_on(tmp_path, table, fake_cli):
     assert run_invocation(inv, r, "prompt", out).ok
     stamp = out.read_text(encoding="utf-8").splitlines()[-1]
     assert PROVENANCE.match(stamp) and "sandbox-check" not in stamp
+
+
+def test_tester_gets_private_temp_and_pytest_cache(tmp_path, table, monkeypatch):
+    """Run a tiny real pytest process in place of the provider, including a failed attempt."""
+    import tempfile
+    from pathlib import Path
+
+    parent = tmp_path / "system temp with spaces"
+    parent.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(parent))
+    monkeypatch.setenv("PYTEST_ADDOPTS", '-q -o "cache_dir=old shared cache" --disable-warnings')
+    original = dict(os.environ)
+    role, inv, out = lens(table, tmp_path, role="tester", host="openai")
+    log = tmp_path / "observed.json"
+    probe = tmp_path / "test_probe.py"
+    probe.write_text("""
+import json
+import os
+import tempfile
+from pathlib import Path
+
+
+def test_child(pytestconfig, tmp_path):
+    cache = Path(pytestconfig.getini("cache_dir"))
+    root = Path(tempfile.gettempdir())
+    pytestconfig.cache.set("proof/run", True)
+    data = {
+        "root": str(root),
+        "cache": str(cache),
+        "private": cache.is_relative_to(root) and tmp_path.is_relative_to(root),
+        "written": cache.is_dir() and pytestconfig.cache.get("proof/run", False),
+        "env": [os.environ.get(key) for key in ("TEMP", "TMP", "TMPDIR")],
+        "flags": os.environ["PYTEST_ADDOPTS"],
+    }
+    Path(__file__).with_name("observed.json").write_text(json.dumps(data))
+    assert not Path(__file__).with_name("fail").exists()
+""", encoding="utf-8")
+    # Keep nested pytest collection inside the fixture, even with a separate temporary drive.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    command = dataclasses.replace(inv, argv=[sys.executable, "-m", "pytest", probe.name])
+    roots = []
+    for success in (True, False):
+        if not success:
+            (tmp_path / "fail").touch()
+        result = run_invocation(command, role, "test", out)
+        assert result.ok is success, result.stderr_tail
+        observed = json.loads(log.read_text())
+        root = Path(observed["root"])
+        assert root.parent == parent and root not in roots
+        assert observed["private"] and observed["written"]
+        assert observed["env"] == [str(root)] * 3
+        assert observed["flags"].startswith(original["PYTEST_ADDOPTS"] + " ")
+        assert Path(observed["cache"]).as_posix() in observed["flags"]
+        assert not root.exists() and dict(os.environ) == original
+        roots.append(root)
+
+
+def test_tester_cleanup_on_interruption_and_no_environment_change_for_other_roles(tmp_path, table, monkeypatch):
+    from pathlib import Path
+    from swfactory import adapters
+
+    original = dict(os.environ)
+    recorded = []
+
+    def interrupt(argv, prompt, timeout, **kwargs):
+        assert dict(os.environ) == original
+        recorded.append(kwargs.get("env"))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(adapters, "_run_process", interrupt)
+    for role in ("tester", "lens-security"):
+        r, inv, out = lens(table, tmp_path, role=role, host="openai", author="claude")
+        command = dataclasses.replace(inv, argv=[sys.executable, "-V"])
+        with pytest.raises(KeyboardInterrupt):
+            run_invocation(command, r, "test", out)
+    assert not Path(recorded[0]["TMPDIR"]).exists()
+    assert recorded[1] is None and dict(os.environ) == original
+
+
+def test_tester_accepts_selected_ignored_temp_inside_checkout(tmp_path, table, monkeypatch):
+    import tempfile
+
+    (tmp_path / ".git").touch()
+    (tmp_path / ".gitignore").write_text("temp/\n")
+    parent = tmp_path / "temp"
+    parent.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(parent))
+    r, inv, out = lens(table, tmp_path, role="tester", host="openai")
+    script = "import tempfile; print(tempfile.gettempdir())"
+    command = dataclasses.replace(inv, argv=[sys.executable, "-c", script])
+    result = run_invocation(command, r, "test", out)
+    assert result.ok and str(parent) in out.read_text(encoding="utf-8")
+    assert not list(parent.iterdir())

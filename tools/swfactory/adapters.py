@@ -22,6 +22,8 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -288,51 +290,86 @@ def _with_extra(argv: list[str], extra: list[str]) -> list[str]:
     return argv + extra
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """Kill the process and everything it started (a ``.cmd`` shim leaves its child running)."""
+def _kill_tree(proc: subprocess.Popen, job) -> None:
+    """Stop only this invocation, including any children of a CLI shim."""
     try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
-        else:
+        if job is not None:
+            job.stop()
+        elif os.name != "nt":
             os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:  # already gone, or no taskkill: the proc.kill() below still ends the process itself
+    except ProcessLookupError:
         pass
-    proc.kill()
+    finally:
+        proc.kill()
 
 
-def _stop(proc: subprocess.Popen) -> None:
-    """Kill the process tree and wait (briefly) for it to be gone, so it cannot write any more."""
-    _kill_tree(proc)
+def _stop(proc: subprocess.Popen, job) -> None:
+    """Stop an interrupted process and drain it before removing its files."""
+    _kill_tree(proc, job)
     try:
         proc.wait(timeout=_KILL_DRAIN_S)
     except subprocess.TimeoutExpired:
         pass
 
 
-def _run_process(argv: list[str], stdin_text: str, timeout_s: int) -> tuple[int | None, str, str]:
+def _run_tester(argv: list[str], prompt: str, timeout_s: int) -> tuple[int | None, str, str]:
+    """Give this tester's process tree private scratch space without changing the parent's environment."""
+    temp = tempfile.TemporaryDirectory(prefix="sft-")
+    root = temp.name
+    try:
+        env = os.environ.copy()
+        env.update(TEMP=root, TMP=root, TMPDIR=root)
+        # pytest uses shlex.split on PYTEST_ADDOPTS. The last cache_dir override wins.
+        cache = shlex.quote("cache_dir=" + (Path(root) / ".pytest_cache").as_posix())
+        options = env.get("PYTEST_ADDOPTS", "")
+        env["PYTEST_ADDOPTS"] = f"{options} -o {cache}" if options else f"-o {cache}"
+        return _run_process(argv, prompt, timeout_s, env=env)
+    finally:
+        try:
+            temp.cleanup()
+        except OSError as exc:
+            # Sandboxed accounts can leave folders that only the child can remove.
+            warnings.warn(f"tester temporary folder retained at {root}: {exc}", RuntimeWarning)
+
+
+def _run_process(argv: list[str], stdin_text: str, timeout_s: int, *,
+                 env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
     """Run ``argv`` with ``stdin_text`` as UTF-8 stdin. Returns (exit code or None on timeout, stdout, stderr).
 
     Whatever ends the wait early (a timeout, ``KeyboardInterrupt``, ``SystemExit`` from a SIGTERM
     handler) kills the whole process tree first; the interrupts are then re-raised.
     """
     popen_args: dict = {} if os.name == "nt" else {"start_new_session": True}
+    if env is not None:
+        popen_args["env"] = env
+    payload = stdin_text.encode("utf-8")
+    if os.name == "nt":
+        from swfactory.windows_job import CommandJob, launcher
+        argv = launcher(argv)
+        payload = b"+" + payload
+    job = None
     proc = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_args
     )
     timed_out = False
     try:
+        if os.name == "nt":
+            job = CommandJob(proc)
         try:
-            out, err = proc.communicate(stdin_text.encode("utf-8"), timeout=timeout_s)
+            out, err = proc.communicate(payload, timeout=timeout_s)
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_tree(proc)
+            _kill_tree(proc, job)
             try:
                 out, err = proc.communicate(timeout=_KILL_DRAIN_S)
             except subprocess.TimeoutExpired:
                 out, err = b"", b""
     except BaseException:
-        _stop(proc)
+        _stop(proc, job)
         raise
+    finally:
+        if job:
+            job.close()
     text_out = out.decode("utf-8", errors="replace").replace("\r\n", "\n")
     text_err = err.decode("utf-8", errors="replace").replace("\r\n", "\n")
     return (None if timed_out else proc.returncode), text_out, text_err
@@ -428,7 +465,8 @@ def _execute(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _discard(out_path, partial)  # nothing of an earlier run may pass for this run's output
     try:
-        exit_code, stdout, stderr = _run_process([executable, *argv[1:]], prompt_text, timeout_s)
+        run = _run_tester if r.role == "tester" else _run_process
+        exit_code, stdout, stderr = run([executable, *argv[1:]], prompt_text, timeout_s)
     except OSError as err:
         return failed(None, f"cannot start {argv[0]}: {err}")
     if exit_code is None:

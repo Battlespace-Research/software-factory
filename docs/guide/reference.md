@@ -109,6 +109,8 @@ Setup writes every key of `sw-factory.yaml` with its default and a comment sayin
 
 `sw-factory skills check --host`, `sw-factory skills path --host` and `sw-factory prompt render --host` name the **app** you run: `claude` (Claude Code) or `codex`. For `sw-factory role resolve` and `sw-factory role run`, `--host` and `--author` name the **vendor**: `claude` or `openai`. In a Codex session, that means `skills check --host codex` but `role resolve --host openai`.
 
+Each `sw-factory role run tester` command gives the tester and its child processes a fresh folder under the system temporary directory. If the tester cannot write there, set the temporary directory to a writable location before starting the factory. It sets `TEMP`, `TMP` and `TMPDIR` there and appends a private pytest `cache_dir` override to `PYTEST_ADDOPTS`. Other pytest options stay in effect. The factory removes the folder after each attempt. If the operating system prevents cleanup, a warning gives the retained folder path. Save any test reports you need outside that folder.
+
 ## Environment variables
 
 | Variable | What it does |
