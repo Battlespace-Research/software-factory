@@ -193,6 +193,8 @@ def assignment(paths, item, key):
             raise Refused("expected a code lens")
         revision = code_identity(paths, item, bare="@" not in row["identity"])
     if not same_revision(revision, row["identity"]):
+        if artifact in ("spec", "plan"):
+            raise Refused(f"{artifact}.md changed. Check Status: rev {row['revision']} and start a fresh round.")
         raise Refused("artifact has changed since this assignment was frozen")
     path = roster.report_path(work, row, role, reviewer)
     output = _destination(work, path.name)

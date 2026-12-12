@@ -514,12 +514,12 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     monkeypatch.delenv("FACTORY_HOME", raising=False)
     session, lead, _ = owned
     spec = project / "spec.md"
-    spec.write_text("content")
+    spec.write_text("Status: rev 1\ncontent")
     settings = records / "sw-factory.yaml"
     settings.write_text(settings.read_text() + f"  verification: {mode}\n")
     cfg = load_project_config(settings)
     fixture = tmp_path / project.name
-    freeze(fixture, cfg, "spec", 1, "openai", "openai", sha256(spec.read_bytes()).hexdigest(),
+    freeze(fixture, cfg, "spec", 1, "openai", "openai", sha256(b"content").hexdigest(),
            ["doc-reviewer-b"], revision=1)
     directory = project / "assignments/spec"
     directory.mkdir(parents=True)
@@ -547,7 +547,7 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
         invocations.append(staged)
         staged.write_text("current")
         if len(invocations) == 2:
-            spec.write_text("edited during call")
+            spec.write_text("Status: rev 1\nedited during call")
         return SimpleNamespace(ok=True, out_path=staged)
 
     monkeypatch.setattr(cli, "run_invocation", run)

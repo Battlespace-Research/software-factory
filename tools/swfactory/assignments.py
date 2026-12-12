@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from swfactory.config import APPS, ProjectConfig, profile_peers, profile_table
+from swfactory.document_revision import parse_revision
 from swfactory.gitutil import ref_exists, run_git
 from swfactory.locate import find_project
 from swfactory.roles import ResolvedRole, resolve_role
@@ -269,7 +270,7 @@ def code_identity(paths, item, *, bare=False):
 
 def _validate_identity(work, cfg, artifact, identity, revision):
     if artifact in ("spec", "plan"):
-        if type(revision) is not int or revision < 1 or not re.fullmatch("[0-9a-f]{64}", identity):
+        if type(revision) not in (int, str) or parse_revision(str(revision)) != revision or not re.fullmatch("[0-9a-f]{64}", identity):
             raise ValueError("a document needs its SHA-256 and a positive revision")
         return
     commit = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -301,10 +302,10 @@ def change_text(previous: dict, row: dict) -> str:
 
 
 def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str, author: str | None,
-           identity: str, roles: list[str], *, revision: int | None = None, decision: str | None = None,
+           identity: str, roles: list[str], *, revision: int | str | None = None, decision: str | None = None,
            ambiguous: bool = False, fresh: bool = False, rules: dict | None = None,
            before_save=None) -> dict:
-    """Save a document SHA-256 and integer revision, or a commit or formatted target commit map.
+    """Save a document SHA-256 and canonical revision, or a commit or formatted target commit map.
 
     Older rounds are immutable. Only a cited decision applies today's settings to older work.
     """

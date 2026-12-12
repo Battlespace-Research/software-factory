@@ -53,6 +53,11 @@ At every checkpoint except the merge: `sw-factory work set-status <ID> --stage <
 
 ## Changes after approval
 
+With orchestration enabled, a wording-only correction to a spec or plan
+needs no new approval or review. It does not transfer a vote to changed text.
+An amendment needs a fresh review round of the new dotted revision before
+owner approval in review mode or the checkpoint note in auto mode.
+
 - **A correction** (a typo, a broken link, wording that changes nothing anyone would build): the next decimal revision (`2` becomes `2.1`), named in the Status line, with no new approval.
 - **An amendment** (it changes what gets built: a requirement, the scope, a task added, removed or split): the next decimal revision as well; in review mode, ask the owner to approve that revision before building from it; in auto mode, write the checkpoint note. A split task keeps its id with a letter suffix (`T2a`); ids are never renumbered.
 - **A choice that narrows or widens an approved requirement** (F31), settled by the decision ladder during a task, is an amendment too: record it in `decisions.md`, carry on where the task allows, and put it to the owner, as a question of its own, before the task closes, in auto mode as well. The amendment changes, with the same wording, every requirement, acceptance check, task's first test and demo step that says the same thing, so no line still promises the old behaviour.

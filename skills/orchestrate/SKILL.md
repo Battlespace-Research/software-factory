@@ -111,6 +111,16 @@ Before you tell the owner that a stage is done or the work is ready to merge, ap
 
 ## 4. Document reviews
 
+For orchestrated specs and plans, use a positive whole number or two positive
+parts with no leading zeros. For example, 2.10 follows 2.9 and differs from 2.1.
+To repair a misplaced revision, move `Status: rev 2.10` to the first line
+(use your document's actual revision), or directly below a single `# Title`
+with at most one empty line between them. Use the same value at freeze,
+dispatch, combine and approval. Updating status on that line preserves the
+review. If the revision or reviewed content changed, start a fresh round.
+Previously saved approvals remain readable. A round frozen with a different
+digest under an older version must be reviewed again.
+
 For a project with an `orchestration` mapping use these document checks in addition
 to the ordinary owner checkpoint. Projects without the mapping keep the procedure below.
 

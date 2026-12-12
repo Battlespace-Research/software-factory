@@ -352,11 +352,11 @@ def _freeze(args, item, cfg):
 
     if args.artifact in ("spec", "plan"):
         from swfactory.document_panel import document_identity, document_roles
-        if not args.revision or not re.fullmatch("[1-9][0-9]*", args.revision):
-            raise ValueError("document assignments require a positive integer --revision")
+        from swfactory.document_revision import parse_revision
+        revision = parse_revision(args.revision)
         identity = document_identity(work, args.artifact, args.revision)
         return assignments.freeze(work, cfg, args.artifact, args.round, args.host, args.author,
-                                  identity, document_roles(work), revision=int(args.revision),
+                                  identity, document_roles(work), revision=revision,
                                   decision=args.decision, fresh=args.fresh, before_save=validate)
     if args.revision is not None:
         raise ValueError("--revision requires a document")
@@ -1039,7 +1039,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--round", type=int, required=sub is freeze, metavar="N", help="the frozen review round")
         if sub is freeze:
             sub.add_argument("--decision")
-        sub.add_argument("--revision", help="positive integer revision of spec or plan")
+        sub.add_argument("--revision", help="spec or plan revision such as 2 or 2.10 (no leading zeros)")
         sub.add_argument("--surface", action="store_true", help="include surface-dependent categories")
         sub.add_argument("--last-task", action="store_true", help="run last-task reviews")
         sub.add_argument("--fresh", action="store_true", help="do not carry earlier category passes")
@@ -1067,7 +1067,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subject = combine_cmd.add_mutually_exclusive_group(required=True)
     subject.add_argument("--document", choices=("spec", "plan"), help="combine an opted-in document panel")
-    combine_cmd.add_argument("--revision", help="the reviewed document revision")
+    combine_cmd.add_argument("--revision", help="the reviewed document revision such as 2 or 2.10 (no leading zeros)")
     subject.add_argument("--task", metavar="T", help="the task id, as in reviews/<T>-r<N>-<lens>.md")
     combine_cmd.add_argument("--round", required=True, type=int, metavar="N", help="the review round, 1 or more")
     combine_cmd.add_argument(
@@ -1184,7 +1184,7 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("id", metavar="ID", help="the work id, such as FEA-12; its folder must be in the checked-out tree")
     approve.add_argument("artifact", metavar="ARTIFACT", help="what was approved, such as spec or plan: a-z, 0-9 and -")
     approve.add_argument("--accept-unresolved", metavar="DECISION")
-    approve.add_argument("--rev", required=True, metavar="R", help="the revision approved, digits and dots, such as 2 or 1.1")
+    approve.add_argument("--rev", required=True, metavar="R", help="revision in digits and dots. For orchestrated documents use 2 or 2.10 (no leading zeros)")
     quote_source = approve.add_mutually_exclusive_group(required=True)
     quote_source.add_argument(
         "--quote",

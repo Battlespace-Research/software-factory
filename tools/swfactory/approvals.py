@@ -176,9 +176,11 @@ def record_approval(
     if cfg.orchestration is not None and artifact in ("spec", "plan"):
         from swfactory.assignments import accepted, current_policy, latest
         from swfactory.document_panel import require_document
+        from swfactory.document_revision import parse_revision
         from swfactory.reviewmd import load_review_md
         from swfactory.verdict import DEFAULT_NIT_CAP
         try:
+            parse_revision(rev)
             row = latest(work_dir, artifact)
             if not row:
                 raise ValueError(f"missing {artifact} panel assignment")

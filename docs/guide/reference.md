@@ -149,6 +149,16 @@ A missing peer takes precedence over objections. A reviewer assigned only to the
 first round must resolve any blocking findings before leaving the review.
 Use `--fresh` when freezing a round to repeat every due category.
 
+For orchestrated specs and plans, use a positive whole number or two positive
+parts with no leading zeros. For example, 2.10 follows 2.9 and differs from 2.1.
+To repair a misplaced revision, move `Status: rev 2.10` to the first line
+(use your document's actual revision), or directly below a single `# Title`
+with at most one empty line between them. Use the same value at freeze,
+dispatch, combine and approval. Updating status on that line preserves the
+review. If the revision or reviewed content changed, start a fresh round.
+Previously saved approvals remain readable. A round frozen with a different
+digest under an older version must be reviewed again.
+
 For a document use `--artifact spec --revision 1` or `--artifact plan --revision 1`
 when freezing and dispatching. A Feature requires reviewer B. An Epic requires A
 and B. Include the assigned peers for each role. Use the same revision when
