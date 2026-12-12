@@ -139,6 +139,8 @@ CHANGES means the review requires changes. A refused action also exits 1 and
 prints a diagnostic without a verdict. Exit 0 means pass.
 Receipts live in `assignments/<artifact>/reports/` and earlier attempts in
 its `archive/` folder. The operating system releases each slot lock on exit.
+Persistent lock files under the common Git folder in `sw-factory/slots/` are
+normal. Leave them in place so simultaneous attempts lock the same file.
 After a crash, follow session recovery and start a new attempt. The separate
 `r<N>/<role>--<reviewer>/` folders are reserved for execution evidence.
 Re-running one vote archives its earlier attempt and removes its credit.

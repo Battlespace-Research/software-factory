@@ -165,4 +165,35 @@ def test_real_git_freeze_without_a_target_map(tmp_path, monkeypatch):
     assert cli.main(["role", "freeze", "--item", "FEA-2", "--artifact", "T1", "--round", "1", "--host",
                      "openai", "--author", "openai", "--project", str(work)]) == 0
     assert latest(work, "T1")["identity"] == head
+    from test_roster import vote
+    vote(work, latest(work, "T1"))
+    run_git(tmp_path, "-c", "user.name=Example", "-c", "user.email=test@example.org",
+            "commit", "--allow-empty", "-qm", "New code")
+    assert cli.main(["panel", "combine", str(work), "--task", "T1", "--round", "1"]) == 2
+    assert not (work / "reviews/T1-r1-panel.md").exists()
+
+
+def test_lenses_distinguishes_preview_from_frozen_round(review, capsys):
+    work, invoke, _ = review
+    args = ["panel", "lenses", str(work), "--task", "T1", "--round", "1"]
+    assert cli.main(args) == 0
+    assert "not frozen" in capsys.readouterr().out
+    assert invoke() == 0
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert "not frozen" not in output and "correctness" in output
+    assert cli.main([*args, "--fresh"]) == 2
+
+
+def test_concurrent_first_dispatch_uses_winning_freeze(review, monkeypatch):
+    work, invoke, calls = review
+    original = cli._freeze
+
+    def won_elsewhere(*args):
+        original(*args)
+        raise FileExistsError("other dispatch saved this round")
+
+    monkeypatch.setattr(cli, "_freeze", won_elsewhere)
+    assert invoke() == 0
+    assert len(calls) == 1 and latest(work, "T1")["round"] == 1
 

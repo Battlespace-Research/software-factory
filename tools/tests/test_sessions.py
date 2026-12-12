@@ -529,6 +529,7 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     before = session.path.read_bytes()
     assert cli.main(["role", "freeze", "--item", "FEA-1", "--artifact", "T1", "--round", "1",
                      "--host", "openai", *project_args]) == 1
+    assert cli.main(["panel", "combine", str(project), "--task", "T1", "--round", "1"]) == 1
     assert session.path.read_bytes() == before and not (project / "assignments/T1").exists()
     prompt = tmp_path / "prompt.md"
     prompt.write_text("review")

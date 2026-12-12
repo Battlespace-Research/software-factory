@@ -185,7 +185,12 @@ def _collect(work, row, history, nit_cap, fresh=False):
             outcomes.append(f"- {label}: {review.verdict} (attempt {receipt['attempt']}, SHA256 {receipt['output']})")
             result.warnings.extend(f"{label}: {warning}" for warning in review.warnings)
             for prior in review.prior:
-                if prior.status in ("fixed", "no longer applies"):
+                # Repeated blockers receive a new ID in Findings. An omitted prior
+                # status leaves the obligation open, as does a missing repeat.
+                repeated = any(f.severity in BLOCKING_SEVERITIES and
+                               f.summary.startswith(f"Repeats {prior.id}, not fixed:")
+                               for f in review.findings)
+                if prior.status != "not fixed" or repeated:
                     pending.pop(prior.id, None)
             for finding in review.findings:
                 if advisory:

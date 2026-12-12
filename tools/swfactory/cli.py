@@ -394,12 +394,18 @@ def _cmd_panel_lenses(args: argparse.Namespace) -> int:
     if not work_dir.is_dir():
         return _print_problems([f"{work_dir} is not a folder"])
     try:
-        cfg, lenses, off, whole = _task_lenses(args, work_dir)
         project = load_project_config(project_from_option(work_dir).records / PROJECT_CONFIG)
+        row = assignments.latest(work_dir, args.task) if project.orchestration is not None else None
+        preview = ""
+        if row and row["round"] == args.round:
+            rules = dict(surface=False, last_task=False, start=None)
+            rules.update(row.get("rules", {}))
+            cfg, lenses, off, whole = _task_lenses(argparse.Namespace(**rules), work_dir, row["identity"])
+        else:
+            cfg, lenses, off, whole = _task_lenses(args, work_dir)
         if project.orchestration is None:
             run, carried = lenses_to_run(work_dir, args.task, args.round, lenses, args.fresh, cfg.nit_cap)
         else:
-            row = assignments.latest(work_dir, args.task)
             if row and row["round"] == args.round:
                 assignments.current_policy(project, row)
                 if args.fresh and not row.get("fresh"):
@@ -409,12 +415,13 @@ def _cmd_panel_lenses(args: argparse.Namespace) -> int:
                 carried = {role.removeprefix("lens-"): n for role, n in prior.items()}
             else:
                 run, carried = lenses, {}
+                preview = "# round not frozen, carry is unknown until role freeze\n"
     except ConfigError as err:
         return _print_problems(err.problems)
     except (ValueError, OSError, GitError) as err:
         return _print_problems([str(err)])
     _print_text(
-        "".join(f"{lens}\n" for lens in run)
+        preview + "".join(f"{lens}\n" for lens in run)
         + "".join(f"# whole change: {lens} (from the start of the item, or of the Epic milestone)\n" for lens in whole if lens in run)
         + "".join(f"# carried: {lens} (passed in round {r})\n" for lens, r in carried.items())
         + "".join(f"# not run: {lens} ({why})\n" for lens, why in off.items())
@@ -935,11 +942,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--prompt", required=True, type=Path, metavar="FILE", help="the prompt, sent on stdin")
     freeze = role_commands.add_parser("freeze", help="save the review team before dispatch")
     freeze.set_defaults(handler=_cmd_freeze)
-    freeze.add_argument("--host", required=True, choices=get_args(Vendor))
-    freeze.add_argument("--author", choices=get_args(Vendor))
-    freeze.add_argument("--project", type=Path)
-    freeze.add_argument("--item", required=True)
-    freeze.add_argument("--artifact", required=True)
+    freeze.add_argument("--host", required=True, choices=get_args(Vendor), help="vendor of the lead")
+    freeze.add_argument("--author", choices=get_args(Vendor), help="vendor of the original author")
+    freeze.add_argument("--project", type=Path, help="project path")
+    freeze.add_argument("--item", required=True, help="work item ID")
+    freeze.add_argument("--artifact", required=True, help="task ID or document type")
     for sub in (freeze, run):
         sub.add_argument("--round", type=int, required=sub is freeze, metavar="N", help="the frozen review round")
         if sub is freeze:
@@ -1375,13 +1382,21 @@ def _dispatch(args, handler):
                     with session.mutation() if session else contextlib.nullcontext() as lead:
                         if lead and assignments.APPS[args.host] != lead["host"]:
                             raise Refused("the host must match the originating lead")
-                        row = _freeze(args, item, cfg)
+                        try:
+                            row = _freeze(args, item, cfg)
+                        except (FileExistsError, ValueError):
+                            # A concurrent first dispatch may have won the atomic create.
+                            # Never replace that round or silently accept a decision.
+                            row = assignments.latest(item.path, args.artifact)
+                            if (handler == _cmd_freeze or args.decision or not row
+                                    or row["round"] != args.round):
+                                raise
                     if handler == _cmd_freeze:
                         print(json.dumps(row, indent=2))
                         return 0
                 elif args.decision:
                     raise ValueError("--decision requires a new round")
-                elif ((args.fresh and not row["fresh"]) or any(
+                if ((args.fresh and not row["fresh"]) or any(
                         getattr(args, key) and getattr(args, key) != row.get("rules", {}).get(key)
                         for key in ("surface", "last_task", "start"))):
                     raise ValueError("review flags conflict with the frozen round")

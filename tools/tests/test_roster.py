@@ -145,3 +145,18 @@ def test_stale_slot_marker_cannot_strand_a_retry(tmp_path):
     marker.touch()
     vote(tmp_path, row)
 
+
+def test_repeated_objection_moves_to_new_finding_id(tmp_path):
+    for number, review in enumerate((
+        BLOCK,
+        b'{"verdict":"CHANGES","prior":[{"id":"R1","status":"not fixed"}],'
+        b'"findings":[{"id":"R4","severity":"major","summary":"Repeats R1, not fixed: omission"}]}',
+        b'{"verdict":"PASS","prior":[{"id":"R4","status":"fixed"}]}'
+    ), start=1):
+        row = freeze_round(tmp_path, number, mode="first")
+        vote(tmp_path, row)
+        vote(tmp_path, row, CODE, "second", review)
+        result, _ = aggregate(tmp_path, row, [CODE])
+        assert result.verdict == ("PASS" if number == 3 else "CHANGES")
+        assert [finding.id for _, finding in result.blocking] == {1: ["R1"], 2: ["R4"], 3: []}[number]
+
