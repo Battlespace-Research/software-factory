@@ -113,7 +113,7 @@ def members(policy: dict, name: str) -> list[dict]:
     return [primary, *entry["peers"]]
 
 
-def _decision(work: Path, cfg: ProjectConfig, ref: str) -> dict:
+def _decision(work: Path, cfg: ProjectConfig, ref: str, *, active=False) -> dict:
     """A recorded policy change is explicit and names its approver and reason."""
     if not re.fullmatch(r"D[0-9]+", ref):
         raise ValueError("expected a decision ID")
@@ -121,11 +121,21 @@ def _decision(work: Path, cfg: ProjectConfig, ref: str) -> dict:
     rows = [line.split("|") for line in lines if re.match(rf"^\|\s*{ref}\s*\|", line)]
     if len(rows) != 1 or len(rows[0]) < 6:
         raise ValueError(f"missing or ambiguous decision {ref}")
+    if active:
+        index = lines.index("|".join(rows[0]))
+        for line in lines[index + 1:]:
+            cells = line.split("|")
+            if len(cells) >= 6 and re.fullmatch(r"D[0-9]+", cells[1].strip()):
+                if ref in (v.strip() for v in cells[5].split(",")):
+                    raise ValueError(f"{ref}: decision superseded by {cells[1].strip()}")
     decision, reason = (s.strip() for s in rows[0][3:5])
     approvers = [a for a in cfg.approvers if decision.startswith(a + ":")]
     if not reason or not approvers:
         raise ValueError(f"{ref}: name an approver followed by ':' and give a reason")
-    return dict(id=ref, approver=approvers[0], reason=reason, decision=decision)
+    result = dict(id=ref, approver=approvers[0], reason=reason, decision=decision)
+    if active:
+        result["row"] = rows[0]
+    return result
 
 
 def recover_author(work: Path, cfg: ProjectConfig, artifact: str, *,
@@ -392,20 +402,21 @@ def current_policy(cfg, row):
         raise ValueError("saved roster does not match the frozen policy")
 
 
-def acceptance_text(work, row):
+def acceptance_text(work, row, *, summary=None):
     """An exception applies only to the exact saved summary that the owner saw."""
     from swfactory.verdict import panel_path
 
     artifact, number = row["artifact"], row["round"]
-    summary = panel_path(work, artifact, number).read_text(encoding="utf-8")
+    if summary is None:
+        summary = panel_path(work, artifact, number).read_text(encoding="utf-8")
     checksum = hashlib.sha256(summary.encode()).hexdigest()
     return f"accept unresolved {artifact} r{number} {checksum}"
 
 
-def accepted(work, cfg, row, ref):
+def accepted(work, cfg, row, ref, *, summary=None):
     if not ref:
         return False
-    decision = _decision(work, cfg, ref)
-    if decision["decision"] != decision["approver"] + ": " + acceptance_text(work, row):
+    decision = _decision(work, cfg, ref, active=True)
+    if decision["decision"] != decision["approver"] + ": " + acceptance_text(work, row, summary=summary):
         raise ValueError(f"{ref}: missing explicit acceptance for this exact panel")
-    return True
+    return decision

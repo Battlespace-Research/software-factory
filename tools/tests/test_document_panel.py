@@ -1,12 +1,20 @@
 """Grant a checkpoint only for the current document, revision, and complete saved panel."""
 import pytest
 
-from swfactory.document_panel import document_identity, document_panel, document_roles, require_document
+from types import SimpleNamespace
+
+from swfactory.assignments import acceptance_text, latest
+from swfactory.document_panel import document_identity, document_panel, document_roles, require_document as check_document
 from swfactory.roster import save
 from test_roster import CHANGES, PASS, freeze_round, vote
 
 B = "doc-reviewer-b"
 A = "doc-reviewer-a"
+
+
+def require_document(work, artifact, revision, rounds, *, decision=None):
+    return check_document(work, latest(work, artifact), revision,
+                          SimpleNamespace(max_rounds=rounds, approvers=["Alice"]), decision=decision)
 
 
 def _document(work, *, artifact="spec", revision="1", mode="all"):
@@ -32,7 +40,7 @@ def test_document_approval_rejects_stale_panel(tmp_path):
         require_document(work, "spec", "1", 5)
     saved = save(work, row, text)
     doc.write_text("# Title\n\nStatus: rev 1 · approved\n\nBody\n", encoding="utf-8")
-    assert require_document(work, "spec", "1", 5).verdict == "PASS"
+    assert require_document(work, "spec", "1", 5).exception is None
     with pytest.raises(ValueError):
         require_document(work, "spec", "2", 5)
     saved.write_text(text + "tampered", encoding="utf-8")
@@ -56,23 +64,24 @@ def test_document_peer_outcomes_and_exception(tmp_path, data, expected):
     assert result.verdict == expected
     save(work, row, text)
     if expected == "PASS":
-        assert require_document(work, "plan", "1", 5).verdict == "PASS"
+        assert require_document(work, "plan", "1", 5).exception is None
         vote(work, row, B, "second")
         with pytest.raises(ValueError):
             require_document(work, "plan", "1", 5)
         return
+    (work / "decisions.md").write_text(f"| D1 | date | Alice: {acceptance_text(work, row)} | later | |")
     with pytest.raises(ValueError):
-        require_document(work, "plan", "1", 1, accepted=True)
+        require_document(work, "plan", "1", 1, decision="D1")
     (work / "reviews/disposition-plan-r1.md").write_text("R1 declined with a reason", encoding="utf-8")
     with pytest.raises(ValueError):
         require_document(work, "plan", "1", 1)
     with pytest.raises(ValueError):
-        require_document(work, "plan", "1", 5, accepted=True)
+        require_document(work, "plan", "1", 5, decision="D1")
     if expected == "INCOMPLETE":
         with pytest.raises(ValueError):
-            require_document(work, "plan", "1", 1, accepted=True)
+            require_document(work, "plan", "1", 1, decision="D1")
     else:
-        assert require_document(work, "plan", "1", 1, accepted=True).verdict == "CHANGES"
+        assert require_document(work, "plan", "1", 1, decision="D1").exception.decision == "D1"
 
 
 @pytest.mark.parametrize("missing", [A, B])

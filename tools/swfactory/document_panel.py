@@ -5,7 +5,8 @@ import hashlib
 import re
 from pathlib import Path
 
-from swfactory.assignments import latest, read_round
+from swfactory.assignments import read_round
+from swfactory.review_exception import ReviewCheck, check_panel
 from swfactory.document_revision import parse_revision
 from swfactory.panel import PanelResult
 from swfactory.roster import aggregate
@@ -38,6 +39,11 @@ def document_identity(work: Path, artifact: str, revision: str) -> str:
 
 def document_panel(work: Path, artifact: str, revision: str, number: int, *, nit_cap=DEFAULT_NIT_CAP):
     row = read_round(work, artifact, number)
+    return _panel(work, row, revision, nit_cap)
+
+
+def _panel(work, row, revision, nit_cap):
+    artifact = row["artifact"]
     if str(row["revision"]) != str(revision) or row["identity"] != document_identity(work, artifact, revision):
         raise ValueError(f"stale {artifact} revision or content. Check Status: rev {revision} and start a fresh round")
     result, summary = aggregate(work, row, document_roles(work), nit_cap=nit_cap)
@@ -61,10 +67,7 @@ def require_saved(work: Path, row: dict, result: PanelResult, summary: str,
     return result
 
 
-def require_document(work: Path, artifact: str, revision: str, max_rounds: int, *,
-                     accepted=False, nit_cap=DEFAULT_NIT_CAP) -> PanelResult:
-    row = latest(work, artifact)
-    if not row:
-        raise ValueError(f"missing {artifact} assignment")
-    current, result, summary = document_panel(work, artifact, revision, row["round"], nit_cap=nit_cap)
-    return require_saved(work, current, result, summary, max_rounds, accepted)
+def require_document(work: Path, row: dict, revision: str, cfg, *,
+                     decision=None, nit_cap=DEFAULT_NIT_CAP) -> ReviewCheck:
+    _, result, summary = _panel(work, row, revision, nit_cap)
+    return check_panel(work, cfg, row, result, summary, decision)

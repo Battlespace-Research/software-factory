@@ -28,7 +28,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from swfactory.config import PROJECT_CONFIG, ProjectConfig
+from swfactory.config import PROJECT_CONFIG, ProjectConfig, load_project_config
+from swfactory.review_exception import ExceptionRecord, ReviewCheck
 
 __all__ = ["Approval", "ApprovalError", "latest_approval", "record_approval"]
 
@@ -60,6 +61,7 @@ class Approval:
     quote: str
     path: Path
     warnings: list[str] = field(default_factory=list)
+    exception: ExceptionRecord | None = None
 
 
 def _now() -> str:
@@ -138,6 +140,23 @@ def _write_new(target: Path, data: bytes) -> None:
         raise
 
 
+def _document_check(work, cfg, artifact, rev, decision) -> ReviewCheck:
+    from swfactory.assignments import current_policy, latest
+    from swfactory.document_panel import require_document
+    from swfactory.document_revision import parse_revision
+    from swfactory.reviewmd import load_review_md
+    from swfactory.verdict import DEFAULT_NIT_CAP
+
+    parse_revision(rev)
+    row = latest(work, artifact)
+    if not row:
+        raise ApprovalError(f"missing {artifact} panel assignment")
+    current_policy(cfg, row)
+    review = work.parents[2] / "REVIEW.md"
+    cap = load_review_md(review).nit_cap if review.is_file() else DEFAULT_NIT_CAP
+    return require_document(work, row, rev, cfg, nit_cap=cap, decision=decision)
+
+
 def record_approval(
     work_dir: Path,
     cfg: ProjectConfig,
@@ -173,30 +192,23 @@ def record_approval(
     if not work_dir.is_dir():
         raise ApprovalError(f"{work_dir} is not a work folder (it is missing or is not a folder)")
 
+    check = None
     if cfg.orchestration is not None and artifact in ("spec", "plan"):
-        from swfactory.assignments import accepted, current_policy, latest
-        from swfactory.document_panel import require_document
-        from swfactory.document_revision import parse_revision
-        from swfactory.reviewmd import load_review_md
-        from swfactory.verdict import DEFAULT_NIT_CAP
         try:
-            parse_revision(rev)
-            row = latest(work_dir, artifact)
-            if not row:
-                raise ValueError(f"missing {artifact} panel assignment")
-            current_policy(cfg, row)
-            review = work_dir.parents[2] / "REVIEW.md"
-            cap = load_review_md(review).nit_cap if review.is_file() else DEFAULT_NIT_CAP
-            require_document(work_dir, artifact, rev, cfg.max_rounds, nit_cap=cap,
-                             accepted=accepted(work_dir, cfg, row, accept_unresolved))
+            check = _document_check(work_dir, cfg, artifact, rev, accept_unresolved)
         except (OSError, ValueError) as err:
             raise ApprovalError(str(err)) from err
+    elif accept_unresolved is not None:
+        raise ApprovalError("--accept-unresolved requires an orchestrated spec or plan approval")
+    exception = check.exception if check else None
 
     when = _now()
     target = work_dir / _APPROVALS / f"{artifact}-rev{rev}.md"
     header = [("Artifact", artifact), ("Revision", rev), ("Approved by", approver), ("When", when),
               ("Host", host), ("Session", session), ("Commit", commit)]
     text = "".join(f"{name}: {value}".rstrip() + "\n" for name, value in header)
+    if exception:
+        text += "\n".join(exception.lines()) + "\n"
     text += f"\n{_QUOTE_LABEL}\n\n" + "".join((f"> {line}" if line else ">") + "\n" for line in lines)
     try:
         data = text.encode("utf-8")
@@ -206,8 +218,16 @@ def record_approval(
     if os.path.lexists(target):
         raise _exists_error(target)
     target.parent.mkdir(exist_ok=True)
+    if check:
+        try:
+            check.archive(work_dir)
+            current = load_project_config(work_dir.parents[2] / PROJECT_CONFIG)
+            if cfg != current or check != _document_check(work_dir, current, artifact, rev, accept_unresolved):
+                raise ApprovalError("review changed during approval. Recheck the latest panel.")
+        except (OSError, ValueError) as err:
+            raise ApprovalError(str(err)) from err
     _write_new(target, data)
-    return Approval(artifact, rev, approver, when, host, session, commit, "\n".join(lines), target, warnings)
+    return Approval(artifact, rev, approver, when, host, session, commit, "\n".join(lines), target, warnings, exception)
 
 
 def _parse(path: Path, artifact: str, rev: str) -> Approval:
@@ -222,10 +242,15 @@ def _parse(path: Path, artifact: str, rev: str) -> Approval:
         raise bad("it is not UTF-8 text") from None
     lines = _NEWLINE.sub("\n", text).split("\n")
     fields: dict[str, str] = {}
+    group = []
     index = 0
     while index < len(lines) and lines[index] != _QUOTE_LABEL:
         line = lines[index]
-        if line.strip():
+        if line.startswith("Exception "):
+            group.append(line)
+        elif line.strip():
+            if group:
+                raise bad("unexpected header after exception fields")
             name, colon, value = line.partition(":")
             if not colon or name not in _HEADERS or name in fields:
                 raise bad(f"line {index + 1} is not one of the header lines")
@@ -260,8 +285,12 @@ def _parse(path: Path, artifact: str, rev: str) -> Approval:
         raise bad("it names no approver or no commit")
     if not _WHEN.fullmatch(fields["When"]):
         raise bad(f"When is not a UTC time such as 2026-10-20T15:42:07Z: {fields['When']!r}")
+    try:
+        exception = ExceptionRecord.from_approval(group, artifact, rev) if group else None
+    except ValueError as err:
+        raise bad(str(err)) from err
     return Approval(artifact, rev, fields["Approved by"], fields["When"], fields["Host"], fields["Session"],
-                    fields["Commit"], quote, path)
+                    fields["Commit"], quote, path, exception=exception)
 
 
 def latest_approval(work_dir: Path, artifact: str) -> Approval | None:

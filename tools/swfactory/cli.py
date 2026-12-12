@@ -21,6 +21,7 @@ from typing import get_args
 from swfactory import __version__
 from swfactory.adapters import plan_invocation, run_invocation
 from swfactory.approvals import ApprovalError, record_approval
+from swfactory.review_exception import HELP as EXCEPTION_HELP
 from swfactory.config import (
     BRANCHING,
     BUILDS,
@@ -408,7 +409,10 @@ def _combine_review(args, cfg):
 def _save_combined(work, row, result, text, cfg):
     path = roster.save(work, row, text)
     if result.verdict == "CHANGES" and row["round"] >= cfg.max_rounds:
-        _print_text("Decision text for explicit owner acceptance only: " + assignments.acceptance_text(work, row) + "\n")
+        _print_text(f"Save the disposition in reviews/disposition-{row['artifact']}-r{row['round']}.md\n")
+        _print_text("Record the approver's name followed by ': ' and the following exact text, with a reason.\n")
+        _print_text("Decision text for explicit owner acceptance only: "
+                    + assignments.acceptance_text(work, row, summary=text) + "\n")
     _print_text(text)
     _print_text(f"wrote {path}\n")
     return _PANEL_EXIT[result.verdict]
@@ -1183,7 +1187,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     approve.add_argument("id", metavar="ID", help="the work id, such as FEA-12; its folder must be in the checked-out tree")
     approve.add_argument("artifact", metavar="ARTIFACT", help="what was approved, such as spec or plan: a-z, 0-9 and -")
-    approve.add_argument("--accept-unresolved", metavar="DECISION")
+    approve.add_argument("--accept-unresolved", metavar="DECISION", help=EXCEPTION_HELP)
     approve.add_argument("--rev", required=True, metavar="R", help="revision in digits and dots. For orchestrated documents use 2 or 2.10 (no leading zeros)")
     quote_source = approve.add_mutually_exclusive_group(required=True)
     quote_source.add_argument(

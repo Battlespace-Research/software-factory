@@ -159,6 +159,18 @@ review. If the revision or reviewed content changed, start a fresh round.
 Previously saved approvals remain readable. A round frozen with a different
 digest under an older version must be reviewed again.
 
+An owner may accept outstanding objections only for the latest complete
+final-round CHANGES. Save the reasons in `reviews/disposition-<artifact>-r<N>.md`.
+In decisions.md give the decision a unique ID, name a configured approver and
+write the exact decision cell `<approver>: accept unresolved <artifact> r<N> <digest>`
+with a reason in the next column. Use the text printed by combine. The digest
+identifies the exact summary. Pass `--accept-unresolved D01` (using the actual ID)
+with the separate ordinary approval. The exception does not apply to a missing
+vote, an earlier round, PASS, a superseded decision or a legacy project.
+The approval preserves the original CHANGES verdict, document, revision, round,
+decision ID, digest and the path to `reviews/accepted/<digest>.md`. This copy
+retains the objections even when the live panel is regenerated.
+
 For a document use `--artifact spec --revision 1` or `--artifact plan --revision 1`
 when freezing and dispatching. A Feature requires reviewer B. An Epic requires A
 and B. Include the assigned peers for each role. Use the same revision when
