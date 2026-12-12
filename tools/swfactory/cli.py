@@ -638,6 +638,34 @@ def _cmd_approve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _reviewed_task(args, paths, item):
+    """Verify the newest required roster even when the command specifies a commit."""
+    from swfactory.review_gate import latest_code, require_code
+
+    try:
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        if cfg.orchestration is None:
+            raise ValueError("orchestration changed during the gate")
+        row = latest_code(item.path)
+        cap, roles, off = _code_inputs(item.path, cfg, row)
+        result = require_code(item.path, roles, cfg.max_rounds, args.reviewed_commit, nit_cap=cap,
+                              not_run=off, accepted=assignments.accepted(item.path, cfg, row, args.accept_unresolved))
+        from swfactory.verdict import panel_path
+        from hashlib import sha256
+
+        saved = panel_path(item.path, row["artifact"], row["round"])
+        targets = read_targets(item.path)
+        if targets or "@" in result.commit:
+            expected = {target.path for target in targets}
+            if set(parse_target_commits(result.commit)) != expected:
+                raise ValueError("target list differs from the reviewed assignment")
+        digest = assignments.digest(dict(assignment=row["digest"], summary=sha256(saved.read_bytes()).hexdigest(),
+                                         targets=[vars(target) for target in targets]))
+        return result.commit, digest
+    except (ValueError, OSError, GitError) as err:
+        raise Refused(f"gate needs a current task panel: {err}") from err
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
     try:
         paths = project_from_option(args.project)
@@ -645,6 +673,8 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         cfg = load_project_config(root / PROJECT_CONFIG)
         item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
+        if cfg.orchestration is not None:
+            reviewed, assignment_digest = _reviewed_task(args, paths, item)
         if reviewed is None:
             reviewed = latest_reviewed_commit(item.path, cfg.max_rounds)
             if reviewed is None:  # exit 1, like a failed gate: the work is not ready to merge
@@ -660,11 +690,13 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             return _print_problems(["--verified-by cites an earlier run; leave out --no-verify"])
         verified = (args.verified_by, args.verified_at) if args.verified_by is not None else None
         options = {"run_verify": not args.no_verify, "builds_approved": args.builds_approved, "verified": verified}
-        if cfg.layout == "beside":
+        if cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed):
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
             report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
         with args.gate_job.publish() if hasattr(args, "gate_job") else contextlib.nullcontext():
+            if cfg.orchestration is not None and _reviewed_task(args, paths, item) != (reviewed, assignment_digest):
+                raise Refused("review changed while the gate ran")
             path = write_gate_report(item.path, report)
     except ConfigError as err:
         return _print_problems(err.problems)
@@ -1167,6 +1199,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the commit the panel passed (default: the commit of the newest panel summary of the work item that "
         "passed, or that ended the last allowed round with its disposition written)",
     )
+    gate.add_argument("--accept-unresolved", metavar="DECISION", help="owner acceptance of final CHANGES")
     gate.add_argument("--no-verify", action="store_true", help="skip the full verify command (reported as skipped)")
     gate.add_argument(
         "--verified-by",
@@ -1433,9 +1466,7 @@ def _dispatch(args, handler):
                     raise ValueError("review flags conflict with the frozen round")
                 return session_cli.role_run(args, paths, item, session, handler)
             if handler == _cmd_gate:
-                if session:
-                    session.check()
-                raise Refused("downstream review checks are pending")
+                return session_cli.gate(args, paths, item, session, handler) if session else handler(args)
             with session.mutation() if session else contextlib.nullcontext():
                 return handler(args)
     return handler(args)

@@ -7,6 +7,18 @@ description: "BSRI software factory: The software factory's last check before th
 
 > **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first (it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, propose it in one line and keep to the default until the owner agrees.
 
+## Projects with orchestration enabled
+
+Check the latest task's assignment, complete vote receipts and combined
+summary. The gate repeats the check before verification and before saving
+its report. An explicit `--reviewed-commit` must match the saved panel and
+name every target when the item has a target map. Missing or changed
+reports require another review. If the last round ended in CHANGES, retain
+the disposition and original verdict. Only after the owner explicitly accepts
+that exact summary, record the printed decision text with the approver and
+reason and pass `--accept-unresolved <decision>`. This cannot waive INCOMPLETE.
+The owner retains the merge decision.
+
 Checks that what the owner is about to merge is what was reviewed and tested, that it is up to date with the base branch and within any project-defined size limit, that the full verify passes, and that one acceptance criterion holds when checked by hand. `sw-factory gate` runs six checks and writes `<work>/merge-gate.md`. You prepare the branch for it, give it the spot-check, and report. **The owner merges**: you don't merge into or push to the base branch (the `main-branch` hard stop), in auto mode too, so what reaches the base stays the owner's call.
 
 A project in the beside layout keeps its records in a git repo of their own and changes the product's repos in place: "In the beside layout", at the end, says where this skill differs.

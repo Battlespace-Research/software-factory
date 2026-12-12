@@ -7,6 +7,22 @@ description: "BSRI software factory: Runs the software factory's review panel on
 
 > **Defaults, not rules.** Everything in this skill is a default. Read the project's `TAILORING.md` first (it sits next to `sw-factory.yaml`); it and the owner's word in chat win over anything here. When the owner bends a step, do it, say so in one line and log it as a row of the item's `decisions.md`; if it looks worth repeating, ask once whether to keep it as the project's default. When you want to bend a step yourself, propose it in one line and keep to the default until the owner agrees.
 
+## Projects with orchestration enabled
+
+Freeze the round before parallel dispatch. Run `sw-factory role freeze --item <ID> --artifact <task> --round <N> --host <vendor> --author <writer>`
+with this task's surface, last-task, fresh and start options as applicable.
+Check the saved roster and `panel lenses`. A preview cannot guarantee carry.
+Render one separate external brief per reviewer. Include only that reviewer's
+prior report. Pass the item, artifact, round and reviewer ID to each role run.
+Use the usual output for primary and append `--<id>` before the extension
+for peers. Retry only the affected vote. Preserve the prior attempt archive.
+Combine using the frozen task and round. Require a credited vote for every
+due reviewer. Carry only whole passing categories. Keep IDs qualified by
+reviewer in dispositions. An incomplete result always needs another attempt.
+A final CHANGES disposition still needs the owner's explicit decision about
+the unresolved findings. Preserve the original verdict and summary.
+Use the existing instructions below unchanged for projects without orchestration.
+
 Reviews one task's committed change through several lenses at once: each lens is a separate reviewer with its own checklist, and at least one comes from the other vendor. Then it combines their verdicts into one. You run the reviewers and record what they say; you don't write, shorten or correct a review yourself, so each verdict stays the reviewer's.
 
 A project in the beside layout keeps its records in a git repo of their own and changes the product's repos in place: "In the beside layout", at the end, says where this skill differs.

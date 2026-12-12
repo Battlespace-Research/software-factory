@@ -155,6 +155,52 @@ def test_changes_need_round_specific_owner_acceptance(review):
     assert "CHANGES" in (work / "reviews/spec-r1-panel.md").read_text()
 
 
+@pytest.mark.parametrize("layout", ["in-repo", "beside", "in-repo-targets"])
+def test_reviewed_commit_override_cannot_skip_peer(review, monkeypatch, layout):
+    from swfactory.mergegate import GateReport, format_target_commits
+
+    work, invoke, _ = review
+    cfg = work.parents[2] / "sw-factory.yaml"
+    identity = SHA
+    if layout != "in-repo":
+        if layout == "beside":
+            cfg.write_text(cfg.read_text() + "layout: beside\nproduct_root: ..\n")
+        targets = {".": SHA, "sub": "b" * 40}
+        from swfactory.targets import TargetState, write_targets
+        write_targets(work, [TargetState(name, "work", "main", "0" * 40) for name in targets])
+        identity = format_target_commits(targets)
+        monkeypatch.setattr(cli, "_reviewed_commit", lambda work: identity)
+        monkeypatch.setattr(session_cli, "target_heads", lambda paths, item: targets)
+    starts = []
+    peer = work / "reviews/T1-r1-correctness--second.md"
+
+    def verify(root, cfg, item, reviewed, spot, **opts):
+        starts.append(reviewed)
+        if len(starts) == 2:
+            peer.unlink()
+        return GateReport([], True, reviewed)
+
+    monkeypatch.setattr(cli, "run_gate_beside" if layout != "in-repo" else "run_gate", verify)
+    gate = ["gate", "FEA-9", "--project", str(work), "--spot-check", "sample"]
+    override = gate + ["--reviewed-commit", identity]
+    combine = ["panel", "combine", str(work), "--task", "T1", "--round", "1"]
+    assert invoke() == 0
+    assert cli.main(combine) == 2
+    assert cli.main(override) == 1 and not starts
+    assert invoke("T1", "second") == 0
+    assert cli.main(combine) == 0
+    assert cli.main(gate + ["--reviewed-commit", "b" * 40]) == 1 and not starts
+    if layout != "in-repo":
+        write_targets(work, [TargetState(".", "work", "main", "0" * 40)])
+        assert cli.main(override) == 1 and not starts
+        write_targets(work, [TargetState(name, "work", "main", "0" * 40) for name in targets])
+    assert cli.main(override) == 0 and starts == [identity]
+    report = work / "merge-gate.md"
+    report.unlink()
+    assert cli.main(gate) == 1 and not report.exists()
+    assert cli.main(override) == 1 and len(starts) == 2
+
+
 def test_explicit_commit_does_not_override_changed_target(review, monkeypatch):
     work, invoke, _ = review
     assert invoke() == invoke("T1", "second") == 0

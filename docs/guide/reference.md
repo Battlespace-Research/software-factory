@@ -125,7 +125,7 @@ Leave out `orchestration` to keep the original workflow. Even an empty mapping o
 An opted-in project can dispatch code reviewers with or without ownership.
 Run other roles from the lead session. Render prompts to separate files outside
 the product and records folders. Keep reviewers independent.
-Document approval requires the current document panel. The merge gate remains disabled. Keep verification
+Document approval requires the current document panel. The gate rechecks the latest task panel before verification and before saving the report. An explicit reviewed commit must match the panel. For multiple targets supply the complete map. Keep verification
 off until the evidence checks are available. Prompt rendering enforces external
 staging. Dispatch also refuses any brief inside the item's reviews folder.
 
