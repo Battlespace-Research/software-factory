@@ -15,6 +15,7 @@ Claude subagent alias is derived from the model string the role table supplies.
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -23,6 +24,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import warnings
 from dataclasses import dataclass
@@ -322,26 +324,35 @@ def _with_extra(argv: list[str], extra: list[str]) -> list[str]:
     return argv + extra
 
 
-def _kill_tree(proc: subprocess.Popen, job) -> None:
-    """Stop only this invocation, including any children of a CLI shim."""
+class _CleanupError(Exception):
+    """A command returned success but its cleanup failed."""
+
+
+@contextlib.contextmanager
+def _cleanup(errors: list[str], stage: str):
+    """Try each step independently. A later failure must not hide the first one."""
     try:
+        yield
+    except Exception as exc:
+        errors.append(f"cleanup failed during {stage}: {exc}")
+
+
+def _kill_tree(proc: subprocess.Popen, job, errors: list[str]) -> None:
+    """Try to stop only this invocation, including any children of a CLI shim."""
+    with _cleanup(errors, "tree termination"):
         if job is not None:
             job.stop()
         elif os.name != "nt":
-            os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    with _cleanup(errors, "process kill"):
         proc.kill()
 
 
-def _stop(proc: subprocess.Popen, job) -> None:
-    """Stop an interrupted process and drain it before removing its files."""
-    _kill_tree(proc, job)
-    try:
+def _stop(proc: subprocess.Popen, job, errors: list[str]) -> None:
+    _kill_tree(proc, job, errors)
+    with _cleanup(errors, "process wait"):
         proc.wait(timeout=_KILL_DRAIN_S)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def _run_tester(argv: list[str], prompt: str, timeout_s: int) -> tuple[int | None, str, str]:
@@ -369,7 +380,7 @@ def _run_process(argv: list[str], stdin_text: str, timeout_s: int, *,
     """Run ``argv`` with ``stdin_text`` as UTF-8 stdin. Returns (exit code or None on timeout, stdout, stderr).
 
     Whatever ends the wait early (a timeout, ``KeyboardInterrupt``, ``SystemExit`` from a SIGTERM
-    handler) kills the whole process tree first; the interrupts are then re-raised.
+    handler) attempts to stop the process tree. Interrupts are re-raised after cleanup.
     """
     popen_args: dict = {} if os.name == "nt" else {"start_new_session": True}
     if cwd is not None:
@@ -385,7 +396,8 @@ def _run_process(argv: list[str], stdin_text: str, timeout_s: int, *,
     proc = subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_args
     )
-    timed_out = False
+    errors: list[str] = []
+    timed_out = interrupted = False
     try:
         if os.name == "nt":
             job = CommandJob(proc)
@@ -393,19 +405,27 @@ def _run_process(argv: list[str], stdin_text: str, timeout_s: int, *,
             out, err = proc.communicate(payload, timeout=timeout_s)
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_tree(proc, job)
-            try:
+            _kill_tree(proc, job, errors)
+            out, err = b"", b""
+            with _cleanup(errors, "output drain"):
                 out, err = proc.communicate(timeout=_KILL_DRAIN_S)
-            except subprocess.TimeoutExpired:
-                out, err = b"", b""
     except BaseException:
-        _stop(proc, job)
+        interrupted = True
+        _stop(proc, job, errors)
         raise
     finally:
-        if job:
-            job.close()
+        if job is not None:
+            with _cleanup(errors, "job close"):
+                job.close()
+        if interrupted and errors:
+            with contextlib.suppress(Exception):  # stderr may already be closed
+                print(*errors, sep="\n", file=sys.stderr)
     text_out = out.decode("utf-8", errors="replace").replace("\r\n", "\n")
     text_err = err.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    if errors:
+        text_err = "\n".join([text_err.rstrip(), *errors]).strip()
+        if not timed_out and proc.returncode == 0:
+            raise _CleanupError(text_err)
     return (None if timed_out else proc.returncode), text_out, text_err
 
 
@@ -532,6 +552,8 @@ def _execute(
             timeout_s = min(timeout_s, AGY_TIMEOUT_S)
             run = _run_agy
         exit_code, stdout, stderr = run([executable, *argv[1:]], prompt_text, timeout_s)
+    except _CleanupError as err:
+        return failed(None, _tail(str(err)))
     except OSError as err:
         return failed(None, f"cannot start {argv[0]}: {err}")
     if capture_evidence and r.vendor == "openai":
@@ -564,7 +586,7 @@ def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path:
     arguments) and the partial file is renamed onto ``out_path``. A missing
     executable, a non-zero exit, a timeout or an empty result deletes both files and returns
     ``ok=False`` with ``suggest_fallback=True``; so does an interrupt (``KeyboardInterrupt``,
-    ``SystemExit``), after the process tree is killed, and the interrupt is re-raised.
+    ``SystemExit``), after the attempt to stop the process tree, and the interrupt is re-raised.
 
     A batch file (``.cmd``, ``.bat``; the npm shim of a vendor CLI is one) is refused with
     ``suggest_fallback=False`` and nothing is created when an argument holds a character cmd.exe

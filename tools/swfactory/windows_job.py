@@ -43,7 +43,10 @@ class CommandJob:
             raise ctypes.WinError(ctypes.get_last_error())
         if not _assign(self.handle, proc._handle):
             error = ctypes.WinError(ctypes.get_last_error())
-            self.close()
+            try:
+                self.close()
+            except OSError as cleanup:
+                raise error from cleanup
             raise error
 
     def stop(self):
@@ -51,4 +54,5 @@ class CommandJob:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def close(self):
-        _close(self.handle)
+        if not _close(self.handle):
+            raise ctypes.WinError(ctypes.get_last_error())
