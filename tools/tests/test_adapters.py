@@ -876,6 +876,124 @@ def test_stamp_unchanged_when_check_on(tmp_path, table, fake_cli):
     assert PROVENANCE.match(stamp) and "sandbox-check" not in stamp
 
 
+def test_gemini_timeout_leaves_peer_incomplete(tmp_path, table, fake_cli, monkeypatch):
+    from swfactory import adapters
+
+    # Use the shared process-only fake. Never invoke an installed provider.
+    fake = fake_cli.bin_dir / ("codex.cmd" if os.name == "nt" else "codex")
+    monkeypatch.setattr(adapters, "AGY_EXE", str(fake))
+    monkeypatch.setattr(adapters, "_agy_version", lambda exe, cwd: "1.5.30")
+    fake_cli.mode("sleep")
+    marker = tmp_path / "late"
+    monkeypatch.setenv("FAKE_CLI_SLEEP", "1.5")
+    monkeypatch.setenv("FAKE_CLI_MARKER", str(marker))
+    role, _, out = lens(table, tmp_path)
+    role = dataclasses.replace(role, vendor="gemini")
+    out.write_text("VERDICT: PASS")
+    partial_of(out).write_text("VERDICT: PASS")
+    result = run_invocation(plan_invocation(role, "claude", out), role, "brief", out, timeout_s=1)
+    assert len(fake_cli.calls()) == 1
+    assert not result.ok and not result.suggest_fallback and "timed out" in result.stderr_tail
+    time.sleep(1)
+    assert not marker.exists() and not out.exists() and not partial_of(out).exists()
+
+
+@pytest.fixture
+def agy_peer(table, tmp_path, fake_cli, monkeypatch):
+    from swfactory import adapters
+    fake = fake_cli.bin_dir / ("codex.cmd" if os.name == "nt" else "codex")
+    monkeypatch.setattr(adapters, "AGY_EXE", str(fake))
+    role, _, out = lens(table, tmp_path)
+    return dataclasses.replace(role, vendor="gemini", model="review-model", effort="high"), out
+
+
+@pytest.mark.parametrize("issue", ["missing", "version", "fail7", "empty", "badjson"])
+def test_gemini_unavailable_or_refused_is_incomplete(agy_peer, issue, fake_cli, monkeypatch):
+    from swfactory import adapters
+    role, out = agy_peer
+    if issue == "missing":
+        monkeypatch.setattr(adapters, "AGY_EXE", str(out.with_suffix(".missing")))
+    elif issue != "version":
+        fake_cli.mode(issue)
+        monkeypatch.setattr(adapters, "_agy_version", lambda exe, cwd: "1.5.30")
+    out.write_text("VERDICT: PASS")
+    result = run_invocation(plan_invocation(role, "openai", out), role, "review", out, capture_evidence=True)
+    assert not result.ok and not out.exists() and not partial_of(out).exists()
+    assert result.observation is None and not result.suggest_fallback
+    if issue == "version":
+        # The fake prints ordinary review text, not an authorized version.
+        assert fake_cli.calls() == [{"tool": "codex", "argv": ["--version"], "prompt": ""}]
+        assert "1.5.30" in result.stderr_tail
+    elif issue == "missing":
+        assert not fake_cli.calls()
+
+
+@pytest.mark.parametrize("override", [
+    {"role": "researcher"}, {"role": "implementer"}, {"access": "write"},
+    {"fallback_used": True}, {"run_as": "main"}, {"model": ""}, {"effort": "invalid"},
+])
+def test_gemini_runs_only_explicit_read_only_reviews(agy_peer, override):
+    role, out = agy_peer
+    with pytest.raises(ConfigError):
+        plan_invocation(dataclasses.replace(role, **override), "openai", out)
+
+
+def test_gemini_stages_only_the_brief_per_attempt_and_never_claims_verification(agy_peer, monkeypatch, fake_cli):
+    from swfactory import adapters
+    role, out = agy_peer
+    stages = []
+    real_process = adapters._run_process
+
+    def check_process(argv, stdin, timeout, *, cwd):
+        assert timeout == 600 and stdin == ""
+        assert cwd not in stages and list(cwd.iterdir()) == [cwd / "review.md"]
+        assert (cwd / "review.md").read_text(encoding="utf-8") == "authorized text"
+        stages.append(cwd)
+        return real_process(argv, stdin, timeout, cwd=cwd)
+
+    monkeypatch.setattr(adapters, "_agy_version", lambda exe, cwd: "1.5.30")
+    monkeypatch.setattr(adapters, "_run_process", check_process)
+    for host in ("openai", "claude"):
+        reviewer = dataclasses.replace(role, role="doc-reviewer-b" if host == "claude" else role.role)
+        inv = plan_invocation(reviewer, host, out)
+        assert inv.kind == "command" and inv.sandbox == "read-only"
+        result = run_invocation(inv, reviewer, "authorized text", out, capture_evidence=True)
+        assert result.ok and not stages[-1].exists()
+        assert "vendor=gemini" in out.read_text(encoding="utf-8")
+        assert result.observation.source == "unknown"
+        assert result.observation.model is result.observation.effort is None
+        argv = fake_cli.calls()[-1]["argv"]
+        assert "--print" in argv and "--sandbox" in argv and "--disable-slash-commands" in argv
+        assert argv[argv.index("--mode") + 1] == "plan"
+        assert argv[argv.index("--model") + 1] == reviewer.model
+        assert argv[argv.index("--effort") + 1] == reviewer.effort
+        assert argv[argv.index("--print-timeout") + 1] == "600s"
+        assert "authorized text" not in str(argv)
+
+
+def test_gemini_rejects_checkout_staging_before_running_any_command(agy_peer, monkeypatch, fake_cli, tmp_path):
+    from swfactory import adapters
+    stage = tmp_path / "checkout"
+    stage.mkdir()
+    (stage / ".git").touch()
+    monkeypatch.setattr(adapters.tempfile, "gettempdir", lambda: str(stage))
+    role, out = agy_peer
+    result = run_invocation(plan_invocation(role, "openai", out), role, "brief", out)
+    assert not result.ok and not out.exists() and not fake_cli.calls()
+    assert "outside the checkout" in result.stderr_tail
+
+
+def test_gemini_rejects_schema_and_modified_command(agy_peer, fake_cli):
+    role, out = agy_peer
+    with pytest.raises(ConfigError):
+        plan_invocation(role, "openai", out, schema_path=out.with_suffix(".json"))
+    inv = plan_invocation(role, "openai", out)
+    inv.argv.append("--continue")
+    with pytest.raises(ConfigError):
+        run_invocation(inv, role, "brief", out)
+    assert not fake_cli.calls()
+
+
 def test_tester_gets_private_temp_and_pytest_cache(tmp_path, table, monkeypatch):
     """Run a tiny real pytest process in place of the provider, including a failed attempt."""
     import tempfile

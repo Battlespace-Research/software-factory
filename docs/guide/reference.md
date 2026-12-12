@@ -294,3 +294,23 @@ request and actual request may differ on an explicit fallback. Compare
 `allowed` flag describes the evidence decision only. A separate receipt
 and matching report are still required.
 
+### Optional Gemini peer
+
+Use `provider: gemini` only in a profile's reviewer list. Supply an explicit
+reviewer ID, model, effort and rounds. Use the exact model ID from the
+approved local installation. This peer cannot lead, implement, test or
+replace a missing reviewer. It never runs by default.
+
+Render a separate external Markdown brief. Include only the authorized
+inputs needed by this reviewer. Exclude other current answers. Dispatch
+with the peer's `--reviewer` ID. Do not supply a schema or fallback.
+The adapter requires agy 1.5.30 and runs one print request in plan mode
+with sandboxing, slash commands disabled and a 600-second limit. It stages
+only review.md in a new temporary folder outside the checkout. There is
+no repository context in that folder.
+
+Missing tools, a different version, refusal, invalid verdicts and timeouts
+leave the required vote incomplete. Retry only after the cause is resolved.
+Both observed model and effort remain unknown even on success. Report mode
+can credit a valid result. Required mode cannot.
+

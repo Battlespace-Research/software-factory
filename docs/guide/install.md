@@ -279,3 +279,13 @@ from the project to inspect the gaps. Today's CLI responses do not prove effort.
 The `required` setting will stop dispatch. Use the [reference](reference.md#checking-model-and-effort)
 for the host environment and the native-review procedure.
 
+### Optional Gemini reviews
+
+Only configure this peer after the owner approves the installed agy CLI
+version 1.5.30 for review. Run `agy --version` and `agy models` separately
+to check the local installation and choose a model. The factory never installs
+or upgrades the tool. A project without a Gemini reviewer needs no agy binary.
+Prepare a self-contained brief outside both the product and records folders.
+Keep the system temporary directory outside any checkout. See the
+[review settings](reference.md#optional-gemini-peer).
+

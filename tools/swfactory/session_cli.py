@@ -172,7 +172,7 @@ def _resolved(binding, args):
     primary = row["policy"]["roles"][args.role]
     if args.reviewer == "primary":
         return ResolvedRole(**primary["fallback" if args.fallback else "resolved"])
-    if args.fallback or member["provider"] not in ("openai", "claude"):
+    if args.fallback or member["provider"] not in ("openai", "claude", "gemini"):
         raise Refused("no matching command adapter or fallback for this peer")
     return ResolvedRole(args.role, member["provider"], member["model"], member["effort"],
                         "headless", "read-only", False)
@@ -183,7 +183,14 @@ def validate_request(args, work, row, due):
     members = [member for member in due.get(args.role, []) if member["id"] == args.reviewer]
     if len(members) != 1:
         raise Refused("no unique assignment for this reviewer and round")
-    _resolved({"frozen": row, "reviewer": members[0]}, args)
+    role = _resolved({"frozen": row, "reviewer": members[0]}, args)
+    if role.vendor == "gemini":
+        from swfactory.adapters import plan_invocation
+        paths = find_project(work)
+        prompt = args.prompt.resolve()
+        if prompt.is_relative_to(paths.records) or prompt.is_relative_to(paths.root):
+            raise Refused("the optional peer requires an external self-contained brief")
+        plan_invocation(role, args.host, args.out, args.schema)
     name = roster.report_path(work, row, args.role, args.reviewer).name
     if args.out.resolve() != _destination(work, name):
         raise Refused("output differs from the assignment")

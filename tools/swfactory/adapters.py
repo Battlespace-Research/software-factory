@@ -2,7 +2,8 @@
 
 A role runs one of three ways: the session itself does it (``main``), the host spawns a subagent
 (``subagent``), or a vendor CLI runs it headless (``command``): ``codex exec`` for OpenAI models,
-``claude -p`` for Claude models on a Codex host. The prompt goes in on stdin and the reviewer's
+``claude -p`` for Claude models on a Codex host. Optional Gemini peers use an isolated
+``agy --print`` review brief. For the other tools the prompt goes in on stdin. The reviewer's
 text comes back as a file the adapter stamps with where it came from. The vendor CLI never
 writes the result file itself: it writes a sibling ``<file>.partial``, and the adapter stamps that
 and renames it onto the result file only when the run succeeded, so a failed, timed-out or
@@ -33,9 +34,13 @@ from swfactory.config import ConfigError
 from swfactory.evidence import Observation, command_observation
 from swfactory.reference import reference_marker
 from swfactory.roles import ResolvedRole, Vendor
+from swfactory.verdict import ReviewFormatError, parse_review_markdown
 
 CODEX_EXE = "codex"
 CLAUDE_EXE = "claude"
+AGY_EXE = "agy"
+AGY_VERSION = "1.5.30"
+AGY_TIMEOUT_S = 600
 
 CODEX_EXEC_FLAGS = {
     "command": "exec",
@@ -183,6 +188,18 @@ def _claude_argv(r: ResolvedRole) -> list[str]:
     ]
 
 
+def _agy_argv(r: ResolvedRole) -> list[str]:
+    if (not r.role.startswith(("lens-", "doc-reviewer-")) or r.access != "read-only"
+            or r.fallback_used or r.run_as == "main" or not r.model.strip() or r.model.startswith("-")
+            or r.effort not in ("none", "low", "medium", "high", "xhigh", "max")):
+        raise ConfigError(["Gemini requires an explicit model and effort for a read-only peer review"])
+    return [
+        AGY_EXE, "--model", r.model, "--effort", r.effort, "--mode", "plan", "--sandbox",
+        "--disable-slash-commands", "--output-format", "text", "--print-timeout", f"{AGY_TIMEOUT_S}s",
+        "--print", "Read only review.md in this folder. Follow its review brief. Return the verdict as Markdown.",
+    ]
+
+
 def plan_invocation(r: ResolvedRole, host: Vendor, out_path: Path, schema_path: Path | None = None) -> Invocation:
     """Decide how ``r`` runs on ``host``.
 
@@ -196,6 +213,10 @@ def plan_invocation(r: ResolvedRole, host: Vendor, out_path: Path, schema_path: 
     through Bash, which the lens needs. ``--disallowedTools Agent,Skill`` keeps the reviewer from starting
     subagents or skills. Denying writing tools by name and capping the turns (``--max-turns``) are plan-2 items.
     """
+    if r.vendor == "gemini":
+        if schema_path is not None:
+            raise ConfigError(["Gemini reviews use Markdown without a schema file"])
+        return Invocation("command", _agy_argv(r), None, None, r.effort, "read-only")
     sandbox = _sandbox_for(r.access)
     if r.run_as == "main":
         return Invocation("main", None, None, None, r.effort, sandbox)
@@ -336,13 +357,15 @@ def _run_tester(argv: list[str], prompt: str, timeout_s: int) -> tuple[int | Non
 
 
 def _run_process(argv: list[str], stdin_text: str, timeout_s: int, *,
-                 env: dict[str, str] | None = None) -> tuple[int | None, str, str]:
+                 env: dict[str, str] | None = None, cwd: Path | None = None) -> tuple[int | None, str, str]:
     """Run ``argv`` with ``stdin_text`` as UTF-8 stdin. Returns (exit code or None on timeout, stdout, stderr).
 
     Whatever ends the wait early (a timeout, ``KeyboardInterrupt``, ``SystemExit`` from a SIGTERM
     handler) kills the whole process tree first; the interrupts are then re-raised.
     """
     popen_args: dict = {} if os.name == "nt" else {"start_new_session": True}
+    if cwd is not None:
+        popen_args["cwd"] = cwd
     if env is not None:
         popen_args["env"] = env
     payload = stdin_text.encode("utf-8")
@@ -415,8 +438,32 @@ def _discard(*paths: Path) -> None:
             pass
 
 
+def _agy_version(executable: str, cwd: Path) -> str:
+    status, version, _ = _run_process([executable, "--version"], "", 10, cwd=cwd)
+    return version.strip() if status == 0 else ""
+
+
+def _run_agy(argv: list[str], brief: str, timeout_s: int) -> tuple[int | None, str, str]:
+    """Run one authorized self-contained brief, never the checkout or other reviewers' files."""
+    parent = Path(tempfile.gettempdir()).resolve()
+    if any((path / ".git").exists() for path in (parent, *parent.parents)):
+        raise OSError("Gemini review requires a temporary directory outside the checkout")
+    with tempfile.TemporaryDirectory(dir=parent, prefix="sw-factory-agy-") as stage:
+        cwd = Path(stage)
+        if _agy_version(argv[0], cwd) != AGY_VERSION:
+            raise OSError(f"Gemini review requires the approved agy version {AGY_VERSION}")
+        (cwd / "review.md").write_text(brief, encoding="utf-8")
+        return _run_process(argv, "", timeout_s, cwd=cwd)
+
+
 def _reviewer_text(r: ResolvedRole, partial: Path, stdout: str) -> tuple[str, str]:
     """The reviewer's text and, when there is none, the reason. Codex writes ``-o``; Claude prints JSON."""
+    if r.vendor == "gemini":
+        try:
+            parse_review_markdown(stdout, r.role)
+        except ReviewFormatError:
+            return "", "Gemini did not return a valid review verdict"
+        return stdout.strip(), ""
     if r.vendor == "openai":
         if partial.is_file():
             written = partial.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
@@ -459,7 +506,8 @@ def _execute(
     def failed(exit_code: int | None, why: str, suggest_fallback: bool = True) -> RunResult:
         _discard(out_path, partial)
         return RunResult(ok=False, exit_code=exit_code, out_path=out_path, stderr_tail=why,
-                         suggest_fallback=suggest_fallback, observation=observation)
+                         suggest_fallback=suggest_fallback and r.vendor != "gemini",
+                         observation=observation if r.vendor == "openai" else None)
 
     executable = shutil.which(argv[0])
     if executable is None:
@@ -472,6 +520,9 @@ def _execute(
     _discard(out_path, partial)  # nothing of an earlier run may pass for this run's output
     try:
         run = _run_tester if r.role == "tester" else _run_process
+        if r.vendor == "gemini":
+            timeout_s = min(timeout_s, AGY_TIMEOUT_S)
+            run = _run_agy
         exit_code, stdout, stderr = run([executable, *argv[1:]], prompt_text, timeout_s)
     except OSError as err:
         return failed(None, f"cannot start {argv[0]}: {err}")
@@ -518,6 +569,8 @@ def run_invocation(inv: Invocation, r: ResolvedRole, prompt_text: str, out_path:
     """
     if inv.kind != "command" or not inv.argv:
         raise ValueError(f"run_invocation runs command invocations only, not {inv.kind!r}")
+    if r.vendor == "gemini" and (inv.argv != _agy_argv(r) or inv.sandbox != "read-only"):
+        raise ConfigError(["Gemini review command differs from the approved invocation"])
     out_path = Path(out_path)
     partial = out_path.with_name(out_path.name + PARTIAL_SUFFIX)
     extra = _extra_codex_args(sandbox_check) if r.vendor == "openai" else []
