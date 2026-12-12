@@ -88,9 +88,10 @@ roles: {}
 github_mirror: false
 
 # Optional team profiles. Omit this entire section to retain the original workflow.
-# Preview only during development. Enabling profiles blocks dispatch and edits to existing items.
+# Lead sessions are available. Enabling profiles still blocks dispatch and managed edits.
 # Replace the sample bindings with ones available in your installation.
 # orchestration:
+#   ownership: false
 #   verification: "off"  # off, report or required
 #   profiles:
 #     codex:

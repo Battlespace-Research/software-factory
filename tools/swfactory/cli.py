@@ -62,6 +62,8 @@ from swfactory.readiness import SKILL_FILE, SkillHost, check_readiness, find_ins
 from swfactory.reference import NONE, ReferenceError, none_section, reference_markers, reference_section
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
+from swfactory import session_cli
+from swfactory.sessions import Refused
 from swfactory.setup import SetupAnswers, SetupError, setup_project
 from swfactory.targets import (
     check_target,
@@ -77,7 +79,7 @@ from swfactory.locate import ProjectPaths, find_project
 from swfactory.tracks import TRACK_PREFIX, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
-COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target"}
+COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target", "session"}
 
 # Exit codes of ``sw-factory role run`` besides 0 (done) and 1 (the run failed; retry with --fallback).
 EXIT_USAGE = 2
@@ -809,6 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="store_true", help="print the version and exit")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
+    session_cli.add_commands(commands)
     config = commands.add_parser("config", help="inspect and validate factory configuration")
     config_commands = config.add_subparsers(dest="config_command", metavar="<subcommand>")
     check = config_commands.add_parser(
@@ -1245,6 +1248,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _dispatch(args, handler):
+    if (handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
+                    _cmd_panel_combine, _cmd_gate) or (handler == _cmd_target_check and args.fix)):
+        project = args.work_dir if handler == _cmd_panel_combine else args.project
+        try:
+            paths = project_from_option(project)
+        except FileNotFoundError:
+            if handler == _cmd_panel_combine:
+                raise
+            return handler(args)
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        if cfg.orchestration is not None:
+            raise ValueError("orchestration is preview-only until dispatch guards are available")
+    return handler(args)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1256,15 +1275,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     with sigterm_as_system_exit():
-        if handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
-                       _cmd_panel_combine, _cmd_gate):
-            try:
-                paths = project_from_option(args.work_dir if handler == _cmd_panel_combine else args.project)
-                if load_project_config(paths.records / PROJECT_CONFIG).orchestration is not None:
-                    return _print_problems(["orchestration is preview-only until dispatch guards are available"])
-            except (FileNotFoundError, ConfigError):
-                pass  # Keep the existing command's own diagnostics for missing or invalid configuration.
-        return handler(args)
+        try:
+            return _dispatch(args, handler)
+        except Refused as err:
+            print(err, file=sys.stderr)
+            return 1
+        except ConfigError as err:
+            return _print_problems(err.problems)
+        except (ValueError, OSError, GitError) as err:
+            return _print_problems([str(err)])
 
 
 if __name__ == "__main__":

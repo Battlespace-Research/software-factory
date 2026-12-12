@@ -122,11 +122,10 @@ Each `sw-factory role run tester` command gives the tester and its child process
 ## Team profiles
 
 Leave out `orchestration` to keep the original workflow. Even an empty mapping opts in.
-In this development step only preview and resolution are available for profiles.
-Enabling them blocks dispatch and changes to existing items pending support for ownership checks.
+Profiles support preview, resolution and lead sessions. Dispatch and managed changes to existing items remain blocked while the worker checks are in development.
 The optional boolean `ownership` defaults to false. The optional `verification` mode
 accepts `off` (default), `report` or `required`. The optional `failure_review` names
-a read-only role and has no default. These settings only support preview in this step.
+a read-only role and has no default. Only ownership is active in this step. Required verification blocks acquisition until direct evidence is available.
 A profile uses the app name `codex` or `claude`. Role commands use the vendor name
 `openai` or `claude`. Try this read-only command from either project layout.
 
@@ -160,4 +159,22 @@ an owner explicitly authorizes a new roster. Policy changes
 also need an owner decision for a new round. Use a unique decision ID, write
 the approver's name followed by a colon in the Decision column, and give a reason
 in the Why column. Preserve the original rounds.
+
+## Lead sessions
+
+Set `orchestration.ownership: true` to require one local lead per work item.
+Use `sw-factory session status FEA-1` to see the lead or last transfer. Use
+`--project` with the same records folder from each checkout when using separate records.
+A lead claims an unowned item with `sw-factory session acquire FEA-1 --host codex --session SESSION`.
+Use `claude` for Claude Code. Supply the actual session identifier and keep the returned
+run ID. Every later command in that session needs `SW_FACTORY_SESSION` and
+`SW_FACTORY_RUN` set to that pair. Run `sw-factory session check FEA-1` before acting.
+
+Finish with `sw-factory session release FEA-1 --note "Next step and pending decisions"`.
+Check the transfer against the branch, revisions, pending work, changes and approvals.
+A mismatch pauses the next acquisition for reconciliation. Sessions never expire.
+After a crash, verify all work has stopped and get the owner's confirmation before
+`sw-factory session recover FEA-1 --expected-run RUN --owner-confirmed --drained --note "Reason"`.
+A stale recovery cannot remove the new owner. Commands return JSON on success (0).
+Refusals use exit 1 and invalid input or state uses 2, with the reason on stderr.
 
