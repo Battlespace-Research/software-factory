@@ -122,7 +122,26 @@ Each `sw-factory role run tester` command gives the tester and its child process
 ## Team profiles
 
 Leave out `orchestration` to keep the original workflow. Even an empty mapping opts in.
-With ownership enabled the lead can grant one assignment to a worker. Dispatch requires a frozen round. Panel approval and gate checks remain unavailable until roster checks are active.
+With ownership off, opting in currently allows preview only. With ownership on,
+only frozen review assignments support command dispatch. Run other roles from
+the lead session. This step refuses approve, panel combine and gate until the
+factory can check the roster.
+
+The lead can grant one frozen assignment with
+`sw-factory session register FEA-1 --worker helper --assignment T2:r1:lens-correctness:primary`.
+Set the worker's session and returned run in its environment. From the project root
+the worker can then run this example with its own prepared brief.
+
+```text
+sw-factory role run lens-correctness --item FEA-1 --artifact T2 --round 1 --reviewer primary --host openai --prompt brief.md --out sw-factory/work/FEA-1-example/reviews/T2-r1-correctness.md
+```
+
+The reviewer defaults to `primary`. For a peer named `second`, replace the reviewer
+ID and use `T2-r1-correctness--second.md` in the item's reviews folder.
+Run `sw-factory session unregister FEA-1 --worker helper` when the worker finishes.
+For native jobs the lead uses `session begin FEA-1 --assignment KEY` and the matching
+`session end FEA-1 --assignment KEY` after the job stops. Ending a job records
+that it has stopped, even if its inputs changed. It grants no review credit.
 The optional boolean `ownership` defaults to false. The optional `verification` mode
 accepts `off` (default), `report` or `required`. The optional `failure_review` names
 a read-only role and has no default. Only ownership is active in this step. Required verification blocks acquisition until direct evidence is available.

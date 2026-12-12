@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -115,7 +116,16 @@ def _valid(state, item):
     return True
 
 
-def _binding(resolve, key, output=None):
+Resolver = Callable[[str], dict]
+
+
+def _binding(resolve: Resolver, key, output=None):
+    """Resolve under the item lock at registration, launch and publication.
+
+    Return a fresh JSON-serializable mapping including the designated absolute
+    output path as a string and every input whose change invalidates a result.
+    All fields enter the digest. Never reuse a cached launch-time binding.
+    """
     row = resolve(key)
     if not isinstance(row, dict) or not _text(row.get("output")):
         raise ValueError("assignment needs a designated output")
@@ -302,11 +312,13 @@ class Session:
             self._start(state, assignment, resolve, "native")
             return self._reply(state, "begin", assignment=assignment)
 
-    def end(self, assignment, resolve):
+    def end(self, assignment):
+        """Drain a native job without publishing or crediting any result."""
         with self._edit() as state:
-            self._require_lead(state)
+            owner = self._require_lead(state)
             job = state["jobs"].get(assignment)
-            if not job or job["kind"] != "native" or not _matches(job, _binding(resolve, assignment)):
+            if (not job or job["kind"] != "native" or job["session"] != owner["session"]
+                    or job["run"] != owner["run"]):
                 raise Refused("no matching native job")
             del state["jobs"][assignment]
             return self._reply(state, "end", assignment=assignment)

@@ -8,8 +8,8 @@ import re
 import tempfile
 from pathlib import Path
 
-from swfactory.assignments import latest
-from swfactory.mergegate import GATE_FILE, format_target_commits
+from swfactory.assignments import code_identity, latest
+from swfactory.mergegate import GATE_FILE
 from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
 from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
@@ -92,7 +92,7 @@ def command(args):
     elif args.action == "begin":
         result = session.begin(args.assignment, resolve)
     elif args.action == "end":
-        result = session.end(args.assignment, resolve)
+        result = session.end(args.assignment)
     elif args.action == "status":
         result = session.status()
     elif args.action == "acquire":
@@ -140,8 +140,7 @@ def assignment(paths, item, key):
     else:
         if not role.startswith("lens-"):
             raise Refused("expected a code lens")
-        revision = (format_target_commits(target_heads(paths, item)) if paths.layout == "beside"
-                    else run_git(paths.records, "rev-parse", "HEAD"))
+        revision = code_identity(paths, item, bare="@" not in row["identity"])
         label = role.removeprefix("lens-")
     if revision != row["identity"]:
         raise Refused("artifact has changed since this assignment was frozen")
@@ -223,6 +222,10 @@ def observer_output(args):
             continue
         if not (output.is_relative_to(paths.records) or output.is_relative_to(paths.root)
                 or (output.exists() and output.stat().st_nlink > 1)):
+            continue
+        from swfactory.config import _read_yaml
+        raw = _read_yaml(paths.records / PROJECT_CONFIG)
+        if not isinstance(raw, dict) or "orchestration" not in raw:
             continue
         cfg = load_project_config(paths.records / PROJECT_CONFIG)
         if (cfg.orchestration or {}).get("ownership"):

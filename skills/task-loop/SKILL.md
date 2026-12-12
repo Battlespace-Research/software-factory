@@ -15,6 +15,8 @@ Uses skills: tdd, diagnosing-bugs, verification-before-completion
 
 ## Jobs and workers on either host
 
+At this step only frozen reviewers support command dispatch under ownership.
+Run other roles from the lead session.
 With ownership enabled, follow orchestrate's lead acquisition procedure before work.
 Use `sw-factory session check ID` before each edit, dispatch and commit and require the
 lead role. Register an independent worker only for an existing frozen assignment using

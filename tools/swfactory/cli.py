@@ -865,8 +865,8 @@ def build_parser() -> argparse.ArgumentParser:
             help="a project folder or sw-factory.yaml whose role overrides are applied",
         )
     run.add_argument("--prompt", required=True, type=Path, metavar="FILE", help="the prompt, sent on stdin")
-    run.add_argument("--round", type=int)
-    run.add_argument("--reviewer", default="primary")
+    run.add_argument("--round", type=int, metavar="N", help="the frozen review round")
+    run.add_argument("--reviewer", default="primary", metavar="ID", help="reviewer ID (default primary)")
     run.add_argument("--out", required=True, type=Path, metavar="FILE", help="where the reviewer's text is written")
     run.add_argument("--schema", type=Path, metavar="FILE", help="a JSON schema for the reply (Codex only)")
     resolve.set_defaults(handler=_cmd_role_resolve)

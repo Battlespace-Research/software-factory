@@ -404,10 +404,10 @@ def test_transitions(owned, monkeypatch):
     with pytest.raises(Refused):
         session.begin(ASSIGNMENT, resolve)
     with pytest.raises(Refused):
-        session.end("another", resolve)
-    session.end(ASSIGNMENT, resolve)
+        session.end("another")
+    session.end(ASSIGNMENT)
     with pytest.raises(Refused):
-        session.end(ASSIGNMENT, resolve)
+        session.end(ASSIGNMENT)
     session.release("done")
 
 
@@ -557,3 +557,147 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     assert output.read_text() == "newer" and not session.status()["jobs"]
     identify(monkeypatch, lead)
     assert cli.main(["session", "unregister", "FEA-1", "--worker", "helper", *project_args]) == 0
+
+
+def test_lead_can_drain_obsolete_native_job(owned):
+    session, _, row = owned
+    session.begin(ASSIGNMENT, lambda key: row)
+    row["revision"] = "changed"
+    session.end(ASSIGNMENT)
+    session.release("obsolete job ended")
+
+
+@pytest.mark.parametrize("fault", ["lead", "duplicate", "kind", "run", "output", "digest", "owner"])
+def test_invalid_worker_state_is_read_only(owned, fault, monkeypatch, records, project):
+    from swfactory.cli import main
+
+    session, _, row = owned
+    resolve = lambda key: row
+    identify(monkeypatch, session.register("helper", ASSIGNMENT, resolve)["run"], "helper")
+    with session.job(ASSIGNMENT, resolve, worker_ok=True, output=row["output"]):
+        original = session.path.read_bytes()
+        state = json.loads(original)
+        worker = state["workers"]["helper"]
+        if fault == "lead":
+            worker["lead"] = "stale"
+        elif fault == "duplicate":
+            state["workers"]["other"] = dict(worker, session="other")
+        elif fault == "owner":
+            state["owner"] = None
+        else:
+            state["jobs"][ASSIGNMENT][fault] = "invalid"
+        bad = json.dumps(state).encode()
+        session.path.write_bytes(bad)
+        try:
+            for action in ("status", "check"):
+                assert main(["session", action, "FEA-1", "--project", str(records)]) == 2
+                assert session.path.read_bytes() == bad
+        finally:
+            session.path.write_bytes(original)
+
+
+def _commit_empty(repo):
+    run_git(repo, "-c", "user.name=Tester", "-c", "user.email=test@example.org",
+            "commit", "--allow-empty", "-qm", "new revision")
+    return run_git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("beside, mapped", [(True, True), (False, True), (True, False), (False, False)])
+def test_current_code_assignment(records, project, owned, monkeypatch, tmp_path, beside, mapped):
+    from swfactory import cli
+    from swfactory.assignments import freeze
+    from swfactory.config import load_project_config
+    from swfactory.locate import find_project
+    from swfactory.session_cli import assignment
+    from swfactory.sessions import Refused
+    from swfactory.workitems import find_work_item
+
+    monkeypatch.delenv("FACTORY_HOME", raising=False)
+    root = records
+    config = records / "sw-factory.yaml"
+    if beside:
+        root = tmp_path / "product"
+        run_git(tmp_path, "init", "-q", "product")
+        config.write_text(config.read_text() + "layout: beside\nproduct_root: ../product\n")
+    sha = _commit_empty(root)
+    if mapped:
+        branch = run_git(root, "branch", "--show-current")
+        (project / "targets.yaml").write_text(f"- {{path: ., branch: {branch}, base: base, start: {sha}}}\n")
+    cfg = load_project_config(config)
+    freeze(project, cfg, "T1", 1, "openai", "openai", ".@" + sha if mapped else sha, ["lens-correctness"])
+    args = ["FEA-1", "--project", str(records), "--assignment", ASSIGNMENT]
+    assert cli.main(["session", "begin", *args]) == 0
+    _commit_empty(root)
+    paths = find_project(records)
+    with pytest.raises(Refused, match="changed"):
+        assignment(paths, find_work_item(records, "FEA-1"), ASSIGNMENT)
+    assert cli.main(["session", "end", *args]) == 0
+    assert not owned[0].status()["jobs"]
+
+
+def test_observer_legacy_config(records, project, tmp_path):
+    from swfactory.cli import main
+
+    (records / "sw-factory.yaml").write_text("project: Test\nbuilds: bogus\n")
+    template = tmp_path / "example.md"
+    template.write_text("Example")
+    assert main(["prompt", "render", str(template), "--out", str(project / "prompt.md")]) == 0
+
+
+@pytest.mark.parametrize("change", ["round", "attempt", "policy", "target"])
+def test_real_assignment_cannot_publish_changed_inputs(owned, project, records, monkeypatch, change):
+    from swfactory.assignments import digest, freeze
+    from swfactory.config import load_project_config
+    from swfactory.locate import find_project
+    from swfactory.session_cli import assignment
+    from swfactory.sessions import Refused
+    from swfactory.workitems import find_work_item
+
+    monkeypatch.delenv("FACTORY_HOME", raising=False)
+    sha = _commit_empty(records)
+    cfg = load_project_config(records / "sw-factory.yaml")
+    paths = find_project(records)
+    item = find_work_item(records, "FEA-1")
+    row = freeze(project, cfg, "T1", 1, "openai", "openai", sha, ["lens-correctness"])
+    directory = project / "assignments/T1"
+    session, _, _ = owned
+    with session.job(ASSIGNMENT, lambda key: assignment(paths, item, key)) as job:
+        if change == "round":
+            freeze(project, cfg, "T1", 2, "openai", "openai", sha, ["lens-correctness"])
+        elif change == "attempt":
+            folder = directory / "r1/lens-correctness--primary"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "attempt-1.json").write_text("{}")
+        elif change == "policy":
+            del row["digest"]
+            row["policy"]["verification"] = "required"
+            row["digest"] = digest(row)
+            (directory / "r1.json").write_text(json.dumps(row))
+        else:
+            _commit_empty(records)
+        with pytest.raises(Refused), job.publish():
+            pytest.fail("stale assignment published")
+
+
+def test_gate_job_checks_current_reviews(project, records, owned):
+    from argparse import Namespace
+
+    from swfactory.locate import find_project
+    from swfactory.session_cli import gate
+    from swfactory.sessions import Refused
+    from swfactory.workitems import find_work_item
+
+    session, _, _ = owned
+
+    def run(args):
+        with args.gate_job.publish():
+            assert True
+        (project / "reviews").mkdir()
+        (project / "reviews/report.md").write_text("changed")
+        with pytest.raises(Refused), args.gate_job.publish():
+            pytest.fail("stale gate published")
+        return 0
+
+    assert gate(Namespace(), find_project(records), find_work_item(records, "FEA-1"), session, run) == 0
+    assert not session.status()["jobs"]
+

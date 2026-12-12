@@ -166,6 +166,21 @@ def contextual_role(work, cfg, artifact, role, host, author, fallback, decision=
     return resolve_role(profile_table(cfg, origin), role, origin, author, fallback)
 
 
+def code_identity(paths, item, *, bare=False):
+    """Match the frozen representation. Explicit targets always require a complete map."""
+    from swfactory.mergegate import format_target_commits
+    from swfactory.targets import target_heads
+
+    heads = target_heads(paths, item)
+    if heads:
+        return format_target_commits(heads)
+    if paths.layout == "beside":
+        root = run_git(paths.root, "rev-parse", "HEAD")
+        return root if bare else format_target_commits({".": root})
+    ref = f"refs/heads/{item.branch}" if item.branch else "HEAD"
+    return run_git(paths.root, "rev-parse", ref)
+
+
 def _validate_identity(work, cfg, artifact, identity, revision):
     if artifact in ("spec", "plan"):
         if type(revision) is not int or revision < 1 or not re.fullmatch("[0-9a-f]{64}", identity):
