@@ -71,7 +71,7 @@ It also plans for change. Models get replaced often, so every model is named in 
   <img alt="Triage routes work to the Epic, Feature or Fix track. Epic runs every stage in full, Feature lightens planning and design, and Fix skips design and starts from a failing test." src="docs/map/figures/tracks.svg">
 </picture>
 
-Triage puts each piece of work in the smallest track that fits:
+Triage uses scope, complexity and dependencies to choose the smallest track that fits. The merge gate reports additions and deletions on all tracks. Projects can opt into a line limit with `merge.size_cap`.
 - **Fix:** one session, one task. Write a failing test first, then fix it, review it and merge it.
 - **Feature:** up to about five tasks. It gets a short grill, a mini-spec and plan mode.
 - **Epic:** milestones, many sessions and the full process.

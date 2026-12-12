@@ -98,12 +98,12 @@ def test_sw_factory_yaml_writes_every_default_explicitly(repo):
     assert data["version"] == 1
     assert data["hard_stops"] == DEFAULT_HARD_STOPS
     assert data["roles"] == {} and data["github_mirror"] is False
-    assert data["merge"] == {"size_cap": 1000, "generated": []}
+    assert data["merge"] == {"size_cap": None, "generated": []}
     assert data["review"] == {"max_rounds": 5, "sandbox_check": True}
     assert data["work_branch"] is None and data["builds"] == "allow" and data["mode"] == "review"
     assert "#" in text  # every key is explained by a comment
     cfg = load_project_config(repo / "sw-factory.yaml")
-    assert (cfg.size_cap, cfg.max_rounds, cfg.hard_stops) == (1000, 5, DEFAULT_HARD_STOPS)
+    assert (cfg.size_cap, cfg.max_rounds, cfg.hard_stops) == (None, 5, DEFAULT_HARD_STOPS)
 
 
 def test_single_branching_writes_the_work_branch_and_per_item_writes_null(repo, tmp_path):

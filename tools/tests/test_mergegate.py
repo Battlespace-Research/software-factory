@@ -422,12 +422,22 @@ def test_a_clean_tree_says_so_in_the_detail(work, gate_cfg):
 
 # --------------------------------------------------------------------------- size-cap
 
+def test_no_cap_reports_large_changes_without_blocking(work, gate_cfg):
+    commit_file(work.repo, "src/big.py", numbered(1001), message="large change")
+    cfg = dataclasses.replace(gate_cfg, size_cap=None)
+    report = gate(work, cfg, reviewed_commit=head(work.repo))
+    assert report.ok
+    assert check(report, "size-cap").detail == "1011 lines (no cap), 1011 added, 0 deleted"
+    capped = gate(work, dataclasses.replace(cfg, size_cap=1000), reviewed_commit=head(work.repo))
+    assert not capped.ok and "split the work" in check(capped, "size-cap").detail
+
+
 def test_size_cap_counts_and_excludes_generated(work, gate_cfg):
     commit_file(work.repo, "src/big.py", numbered(290), message="more code")  # 10 + 290 = 300 in src
     commit_file(work.repo, "gen/x.g.cs", numbered(500), message="generated")
     cfg = dataclasses.replace(gate_cfg, size_cap=400, generated=["gen/*"])
     result = check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.ok and result.detail == "300 lines (cap 400)"
+    assert result.ok and result.detail == "300 lines (cap 400), 300 added, 0 deleted"
 
 
 def test_size_cap_counts_generated_files_that_are_not_listed(work, gate_cfg):
@@ -446,7 +456,7 @@ def test_size_cap_exceeded_suggests_split(work, gate_cfg):
 def test_size_cap_allows_exactly_the_cap(work, gate_cfg):
     commit_file(work.repo, "src/big.py", numbered(390), message="more code")  # 10 + 390 = 400
     result = check(gate(work, gate_cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.ok and result.detail == "400 lines (cap 400)"
+    assert result.ok and result.detail == "400 lines (cap 400), 400 added, 0 deleted"
 
 
 def test_size_cap_counts_deleted_lines_too(git_repo, gate_cfg):
@@ -456,7 +466,7 @@ def test_size_cap_counts_deleted_lines_too(git_repo, gate_cfg):
     (git_repo / "docs" / "big.txt").write_text(numbered(20, "new"), encoding="utf-8", newline="\n")
     run_git(git_repo, "commit", "-q", "-a", "-m", "rewrite")
     result = check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap")
-    assert result.detail == f"{10 + 50 + 20} lines (cap 400)"
+    assert result.detail == "80 lines (cap 400), 30 added, 50 deleted"
 
 
 def test_binary_files_ignored(work, gate_cfg):
@@ -466,13 +476,13 @@ def test_binary_files_ignored(work, gate_cfg):
     run_git(work.repo, "add", "--", "assets/logo.bin")
     run_git(work.repo, "commit", "-q", "-m", "add a picture")
     result = check(gate(work, gate_cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.ok and result.detail == "10 lines (cap 400)"
+    assert result.ok and result.detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_size_cap_measures_the_branch_not_what_the_base_gained_since(work, gate_cfg):
     advance_base(work.repo, "big-merge.txt", numbered(900))  # not merged into the branch
     result = check(gate(work, gate_cfg), "size-cap")
-    assert result.ok and result.detail == "10 lines (cap 400)"
+    assert result.ok and result.detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_a_renamed_file_with_spaces_counts_only_its_edits(git_repo, gate_cfg):
@@ -485,7 +495,7 @@ def test_a_renamed_file_with_spaces_counts_only_its_edits(git_repo, gate_cfg):
     run_git(git_repo, "add", "-A")
     run_git(git_repo, "commit", "-q", "-m", "rename and edit")
     result = check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap")
-    assert result.detail == "12 lines (cap 400)"  # 10 for src/app.py and 2 appended; the move itself is free
+    assert result.detail == "12 lines (cap 400), 12 added, 0 deleted"  # 10 for src/app.py and 2 appended; the move itself is free
 
 
 def test_a_pure_rename_counts_nothing(git_repo, gate_cfg):
@@ -494,7 +504,7 @@ def test_a_pure_rename_counts_nothing(git_repo, gate_cfg):
     work = make_work(git_repo)
     run_git(git_repo, "mv", "docs/old.txt", "docs/new.txt")
     run_git(git_repo, "commit", "-q", "-m", "rename")
-    assert check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap").detail == "10 lines (cap 400)"
+    assert check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_a_pure_rename_is_free_even_if_the_user_turned_rename_detection_off(git_repo, gate_cfg):
@@ -504,7 +514,7 @@ def test_a_pure_rename_is_free_even_if_the_user_turned_rename_detection_off(git_
     run_git(git_repo, "config", "diff.renames", "false")
     run_git(git_repo, "mv", "docs/old.txt", "docs/new.txt")
     run_git(git_repo, "commit", "-q", "-m", "rename")
-    assert check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap").detail == "10 lines (cap 400)"
+    assert check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_paths_with_spaces_and_non_ascii_names_are_counted_and_matched(work, gate_cfg):
@@ -512,33 +522,33 @@ def test_paths_with_spaces_and_non_ascii_names_are_counted_and_matched(work, gat
     commit_file(work.repo, "src/Ünï code.py", numbered(25), message="code, with an accent")
     cfg = dataclasses.replace(gate_cfg, generated=["gen/*"])
     result = check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.detail == "35 lines (cap 400)"
+    assert result.detail == "35 lines (cap 400), 35 added, 0 deleted"
 
 
 def test_a_generated_pattern_without_a_folder_matches_any_depth(work, gate_cfg):
     commit_file(work.repo, "deep/er/api.g.cs", numbered(500), message="generated")
     cfg = dataclasses.replace(gate_cfg, generated=["*.g.cs"])
-    assert check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap").detail == "10 lines (cap 400)"
+    assert check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_size_cap_ignores_the_work_folder(work, gate_cfg):
     commit_file(work.repo, "sw-factory/work/FEA-1-demo/spec.md", numbered(450, "spec"), message="FEA-1: spec")
     commit_file(work.repo, "src/big.py", numbered(40), message="more code")  # 10 + 40 = 50 product lines
     result = check(gate(work, gate_cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.ok and result.detail == "50 lines (cap 400)"
+    assert result.ok and result.detail == "50 lines (cap 400), 50 added, 0 deleted"
 
 
 def test_the_work_folder_is_left_out_whatever_generated_says(work, gate_cfg):
     commit_file(work.repo, "sw-factory/work/FEA-1-demo/plan.md", numbered(450, "plan"), message="FEA-1: plan")
     cfg = dataclasses.replace(gate_cfg, generated=[])
-    assert check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap").detail == "10 lines (cap 400)"
+    assert check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_only_the_root_work_folder_is_left_out_of_the_size(work, gate_cfg):
     commit_file(work.repo, "sw-factory/workshop/tool.py", numbered(100), message="not the work folder")
     commit_file(work.repo, "docs/sw-factory/work/note.md", numbered(100), message="not at the root")
     result = check(gate(work, gate_cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.detail == "210 lines (cap 400)"
+    assert result.detail == "210 lines (cap 400), 210 added, 0 deleted"
 
 
 def test_a_file_renamed_into_the_work_folder_is_not_counted_there(git_repo, gate_cfg):
@@ -548,7 +558,7 @@ def test_a_file_renamed_into_the_work_folder_is_not_counted_there(git_repo, gate
     (git_repo / "sw-factory" / "work" / "FEA-1-demo").mkdir(parents=True)
     run_git(git_repo, "mv", "docs/design.md", "sw-factory/work/FEA-1-demo/design.md")
     run_git(git_repo, "commit", "-q", "-m", "move the doc into the work folder")
-    assert check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap").detail == "10 lines (cap 400)"
+    assert check(gate(work, gate_cfg, reviewed_commit=head(git_repo)), "size-cap").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 # --------------------------------------------------------------------------- id-unused-on-base
@@ -1021,14 +1031,16 @@ def test_single_branching_measures_only_the_items_own_commits(work, gate_cfg):
     commit_with(work.repo, "src/big_other.py", numbered(900), "FEA-2/T1")
     cfg = dataclasses.replace(gate_cfg, branching="single", work_branch="sw-factory/FEA-1-demo", size_cap=100)
     result = check(gate(work, cfg, reviewed_commit=head(work.repo)), "size-cap")
-    assert result.ok and result.detail == "FEA-1's own commits; 30 lines (cap 100)"
+    assert result.ok and result.detail == "FEA-1's own commits; 30 lines (cap 100), 30 added, 0 deleted"
+    uncapped = gate(work, dataclasses.replace(cfg, size_cap=None), reviewed_commit=head(work.repo))
+    assert check(uncapped, "size-cap").detail == "FEA-1's own commits; 30 lines (no cap), 30 added, 0 deleted"
     per_item = check(gate(work, dataclasses.replace(gate_cfg, size_cap=100), reviewed_commit=head(work.repo)), "size-cap")
     assert not per_item.ok  # measured against the base, the other item's 900 lines count
 
 
 def test_single_branching_without_item_commits_measures_against_the_base(work, gate_cfg):
     cfg = dataclasses.replace(gate_cfg, branching="single", work_branch="sw-factory/FEA-1-demo")
-    assert check(gate(work, cfg), "size-cap").detail == "10 lines (cap 400)"
+    assert check(gate(work, cfg), "size-cap").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 # --------------------------------------------------------------------------- citing an earlier passing run (F27)
@@ -1194,11 +1206,19 @@ def test_gate_beside_fails_when_base_is_ahead(beside_project):
     assert check(report, "base-merged .").ok
 
 
+def test_gate_beside_no_cap_reports_each_target(beside_project):
+    commit_file(beside_project.product, "big.txt", numbered(1001), message="large change")
+    report = gate_beside(beside_project, cfg=dataclasses.replace(beside_project.cfg, size_cap=None))
+    assert report.ok
+    assert check(report, "size-cap .").detail == "1011 lines (no cap), 1011 added, 0 deleted"
+    assert check(report, "size-cap plugins/radio").detail == "10 lines (no cap), 10 added, 0 deleted"
+
+
 def test_gate_beside_size_cap_is_per_target(beside_project):
     cfg = dataclasses.replace(beside_project.cfg, size_cap=9)
     report = gate_beside(beside_project, cfg=cfg)
     assert not check(report, "size-cap .").ok and not check(report, "size-cap plugins/radio").ok
-    assert check(gate_beside(beside_project), "size-cap .").detail == "10 lines (cap 400)"
+    assert check(gate_beside(beside_project), "size-cap .").detail == "10 lines (cap 400), 10 added, 0 deleted"
 
 
 def test_gate_beside_size_cap_leaves_out_generated_files(beside_project):

@@ -183,6 +183,10 @@ Keep the command and the plugin on the same version: `sw-factory --version` and 
 - **Claude Code:** `claude plugin marketplace update bsri-factory`, then `claude plugin update bsri-sw-factory@bsri-factory`, then restart Claude Code.
 - **Codex:** `codex plugin marketplace upgrade bsri-factory`, then check the version with `codex plugin list --marketplace bsri-factory`. If it still shows the old version, remove and add the plugin again: `codex plugin remove bsri-sw-factory@bsri-factory`, then `codex plugin add bsri-sw-factory@bsri-factory`.
 
+### Migrating the merge size setting
+
+The gate now reports total changed lines, additions and deletions for every track. New projects have no limit. An existing positive `merge.size_cap` in `sw-factory.yaml` still applies, including a value of 1000 written by an older template. To remove the limit after updating the CLI, delete the `size_cap` key or set it to `null`. Keep any `merge.generated` exclusions. Do not rerun setup.
+
 ## Upgrading from 0.5.0
 
 Version 0.6.0 makes every rule of the factory a default that a project, or you in the moment, can bend, and adds a second layout that keeps the factory's records beside the product instead of in it (decisions F38 to F47 in `docs/decisions.md`).
@@ -203,7 +207,7 @@ Version 0.5.0 brings in rules an earlier project settled while running the facto
 2. **`sw-factory.yaml`**, in each project, only if you want the new defaults (nothing breaks if you leave it):
    - `review.max_rounds: 5` (was 3). Rounds 1 and 2 review the whole change; later rounds only confirm the fixes.
    - Remove `third-failed-round` from `hard_stops` to have findings still open after the last round become Fix follow-ups while the task carries on. Keep it to keep the old stop.
-   - `merge.size_cap`: the new default is 1000. With `branching: single` the gate now measures only the item's own commits, so a cap you set very high to get past a long-lived branch can come down.
+   - Version 0.5.0 set `merge.size_cap` to 1000. See [Migrating the merge size setting](#migrating-the-merge-size-setting) for the current behavior.
 3. **`REVIEW.md`**, in each project, only if you want the lighter reviewer sets: `fix: [correctness]`, `feature: [correctness, security, maintainability, spec]`, and a `when:` block (copy it from `templates/project/REVIEW.md`). Without `when:`, every lens of a track reviews every task, as before. A per-lens line repeating the confirmation-round rule can go: the prompts now say which kind of round it is.
 4. **`sw-factory/baseline/flaky-tests.md`**: copy it from `templates/project/flaky-tests.md` and list any test you know to be flaky, with its Fix item.
 5. **Work items in progress** carry on. A task's tester now runs the quick verify and the plan's acceptance check for the task; a plan written before 0.5.0 names none, so the tester runs the quick verify alone until the plan is amended.

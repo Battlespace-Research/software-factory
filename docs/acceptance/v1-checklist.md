@@ -102,7 +102,7 @@ GATE: PASS
 Commit: (the full SHA of HEAD)
 - base-merged: ok — HEAD contains main
 - reviewed-commit: ok — …
-- size-cap: ok — … lines (cap 1000)
+- size-cap: ok — … lines (no cap), … added, … deleted
 - id-unused-on-base: ok — …
 - verify-full: ok — (the output of python verify.py)
 - spot-check: ok — (the spot check)

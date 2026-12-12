@@ -53,9 +53,8 @@ DEFAULT_HARD_STOPS = [
 # findings are resolved (F24).
 FULL_ROUNDS = 2
 DEFAULT_MAX_ROUNDS = 5
-# The most changed lines one merge may carry by default (F29): each task's own review and test keep the parts
-# reviewable, so the cap only catches work that has outgrown its track.
-DEFAULT_SIZE_CAP = 1000
+# Report line counts for every project. Only an explicit limit can block a merge (F49).
+DEFAULT_SIZE_CAP: int | None = None
 
 
 class ConfigError(Exception):
@@ -395,7 +394,7 @@ class ProjectConfig:
     verify_quick: str | None
     verify_full: str | None
     builds: str
-    size_cap: int
+    size_cap: int | None
     generated: list[str]
     max_rounds: int
     hard_stops: list[str]
@@ -539,8 +538,8 @@ def load_project_config(path: Path) -> ProjectConfig:
 
     merge = section("merge")
     size_cap = get(merge, "size_cap", DEFAULT_SIZE_CAP)
-    if not _is_int(size_cap) or size_cap < 1:
-        problems.append(f"{file}: merge.size_cap must be a positive integer")
+    if size_cap is not None and (not _is_int(size_cap) or size_cap < 1):
+        problems.append(f"{file}: merge.size_cap must be a positive integer or null")
     generated = get(merge, "generated", [])
     if not _is_str_list(generated):
         problems.append(f"{file}: merge.generated must be a list of glob patterns")

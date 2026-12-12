@@ -52,9 +52,9 @@ builds: {{builds}}
 targets: {}
 
 merge:
-  # The most changed lines one merge may carry, not counting generated files. Over it, the work is split.
-  # Measured against the base with per-item branching; with single branching, over this item's own commits.
-  size_cap: 1000
+  # The gate reports additions and deletions. Set a positive integer to limit their sum per merge.
+  # With single branching, the gate measures this item's own commits when available.
+  size_cap: null
   # Glob patterns of generated files that do not count against the cap, such as "**/*.g.cs".
   generated: []
 

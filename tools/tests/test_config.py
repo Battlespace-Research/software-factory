@@ -367,11 +367,16 @@ def test_skills_registry_problems_collected(tmp_path):
 def test_project_config_defaults(tmp_path):
     p = write_project(tmp_path)
     c = load_project_config(p)
-    assert (c.size_cap, c.max_rounds, c.mode, c.branching, c.builds) == (1000, 5, "review", "per-item", "allow")
+    assert (c.size_cap, c.max_rounds, c.mode, c.branching, c.builds) == (None, 5, "review", "per-item", "allow")
     assert c.hard_stops == DEFAULT_HARD_STOPS
     assert (c.project, c.base_branch, c.work_branch) == ("demo", "main", None)
     assert (c.approvers, c.verify_quick, c.verify_full) == (["owner"], "pytest -q", "pytest")
     assert (c.generated, c.role_overrides, c.github_mirror) == ([], {}, False)
+
+
+@pytest.mark.parametrize("cap", [None, 1000, 5000])
+def test_size_cap_is_opt_in_and_preserves_explicit_limits(tmp_path, cap):
+    assert load_project_config(write_project(tmp_path, merge={"size_cap": cap})).size_cap == cap
 
 
 def test_default_hard_stops_are_the_nine_designed_ids():

@@ -7,7 +7,7 @@
    factory bookkeeping under ``sw-factory/work/``, or only took the base's files that the work does not change:
    a merge of the base after the review, or only changed other work items' files and the project's rule files,
    none of them this item's: F29), and no tracked file has uncommitted changes.
-3. ``size-cap``: the change is under the project's line cap. Generated files, binaries and everything under
+3. ``size-cap``: report additions and deletions, enforcing a cap only if set. Generated files, binaries and everything under
    ``sw-factory/work/`` (the factory's own specs, plans and notes, not product code) do not count. With ``single``
    branching the long-lived work branch is not measured against the base: only this item's own change is (F29).
 4. ``id-unused-on-base``: no work folder on the base uses this work id (two branches took the same id). The
@@ -295,8 +295,8 @@ def _reviewed_commit(
     return True, f"{fine}; no uncommitted changes in tracked files"
 
 
-def _changed_lines(numstat: str, generated: list[str]) -> int:
-    """Lines added plus lines deleted in the output of ``git diff --numstat -z``, leaving out binary files,
+def _changed_lines(numstat: str, generated: list[str]) -> tuple[int, int]:
+    """Lines added and lines deleted in the output of ``git diff --numstat -z``, leaving out binary files,
     everything under ``sw-factory/work/`` (the factory's own artifacts are not product code, so the size cap
     does not count them) and paths that match a pattern in ``generated`` (``fnmatch`` globs; ``*`` also
     crosses ``/``).
@@ -306,7 +306,7 @@ def _changed_lines(numstat: str, generated: list[str]) -> int:
     A binary file has ``-`` for both counts.
     """
     fields = numstat.split("\0")
-    total = 0
+    additions = deletions = 0
     index = 0
     while index < len(fields):
         record = fields[index]
@@ -318,13 +318,16 @@ def _changed_lines(numstat: str, generated: list[str]) -> int:
             if not path:  # a rename or copy: the old and the new path are the next two fields
                 path = fields[index + 1]
                 index += 2
-            lines = None if added == "-" and deleted == "-" else int(added) + int(deleted)
+            if added == "-" and deleted == "-":
+                continue
+            added_count, deleted_count = int(added), int(deleted)
         except (ValueError, IndexError):
             raise GitError(f"cannot read the output of git diff --numstat: unexpected record {record!r}") from None
         left_out = path.startswith(WORK_ROOT_GIT) or any(fnmatch.fnmatchcase(path, pattern) for pattern in generated)
-        if lines is not None and not left_out:
-            total += lines
-    return total
+        if not left_out:
+            additions += added_count
+            deletions += deleted_count
+    return additions, deletions
 
 
 def _item_numstat(repo: Path, item_id: str) -> str | None:
@@ -359,9 +362,12 @@ def _size_cap(repo: Path, cfg: ProjectConfig, refs: list[_BaseRef], item_id: str
     return _under_cap(_changed_lines(numstat, cfg.generated), cfg.size_cap, what)
 
 
-def _under_cap(lines: int, cap: int, what: str = "") -> tuple[bool, str]:
-    measured = f"{what}{lines} lines (cap {cap})"
-    if lines <= cap:
+def _under_cap(counts: tuple[int, int], cap: int | None, what: str = "") -> tuple[bool, str]:
+    added, deleted = counts
+    lines = added + deleted
+    limit = "no cap" if cap is None else f"cap {cap}"
+    measured = f"{what}{lines} lines ({limit}), {added} added, {deleted} deleted"
+    if cap is None or lines <= cap:
         return True, measured
     return False, f"{measured}; split the work"
 
