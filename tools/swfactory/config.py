@@ -10,7 +10,7 @@ import copy
 import os
 import posixpath
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -410,6 +410,43 @@ class ProjectConfig:
     orchestration: dict | None = None
 
 
+APPS = {"openai": "codex", "claude": "claude"}
+
+
+def _profile(cfg: ProjectConfig, host: str) -> dict:
+    key = APPS[host]
+    return (cfg.orchestration or {}).get("profiles", {}).get(key, {})
+
+
+def profile_peers(cfg: ProjectConfig, host: str, role: str) -> list[dict]:
+    """All additional reviewers in declaration order, before round filtering."""
+    return copy.deepcopy(_profile(cfg, host).get("reviewers", {}).get(role, []))
+
+
+def profile_table(cfg: ProjectConfig, host: str) -> RoleTable:
+    """Resolve project, lead, then host-specific overrides, leaving legacy roles untouched."""
+    path = factory_home() / "config" / "roles.yaml"
+    table = load_role_table(path, cfg.role_overrides)
+    if cfg.orchestration is None:
+        return table
+    profile = _profile(cfg, host)
+    if "author" not in table.roles:
+        raise ConfigError(["missing lead role 'author'"])
+    # The legacy defaults can differ by stage. One interactive session uses the
+    # author's binding unless the profile explicitly selects another lead.
+    lead = profile.get("lead", asdict(table.roles["author"].bindings[host]))
+    main = {name: {"bindings": {host: lead}} for name, role in table.roles.items() if role.run_as == "main"}
+    if "lead" in profile:
+        overrides = _merge(cfg.role_overrides, main)
+    else:
+        overrides = _merge(main, cfg.role_overrides)
+    result = load_role_table(path, _merge(overrides, profile.get("roles", {})))
+    for name, role in result.roles.items():
+        if role.run_as == "main" and (role.vendor not in ("host", host) or asdict(role.bindings[host]) != lead):
+            raise ConfigError([f"main role {name!r} conflicts with the lead binding for {host}"])
+    return result
+
+
 def _check_peers(where: str, peers: Any, problems: list[str]) -> None:
     if not isinstance(peers, list):
         problems.append(f"{where}: expected a list of peers")
@@ -444,7 +481,6 @@ def _check_peers(where: str, peers: Any, problems: list[str]) -> None:
 
 def _check_orchestration(cfg: ProjectConfig, raw: Any, problems: list[str]) -> None:
     """Validate both profiles before a project can use either one."""
-    from swfactory.roles import profile_table
 
     if not isinstance(raw, dict):
         problems.append("orchestration must be a mapping")
@@ -461,10 +497,10 @@ def _check_orchestration(cfg: ProjectConfig, raw: Any, problems: list[str]) -> N
     if not isinstance(profiles, dict):
         problems.append("orchestration.profiles must be a mapping")
         return
-    for key in profiles.keys() - {"codex", "claude"}:
+    for key in profiles.keys() - set(APPS.values()):
         problems.append(f"orchestration.profiles: unknown host {key!r}")
     cfg.orchestration = settings
-    for name, host in (("codex", "openai"), ("claude", "claude")):
+    for host, name in APPS.items():
         where = f"orchestration.profiles.{name}"
         profile = profiles.get(name, {})
         if not isinstance(profile, dict):

@@ -120,6 +120,11 @@ Setup writes every key of `sw-factory.yaml` with its default and a comment sayin
 ## Team profiles
 
 Leave out `orchestration` to keep the original workflow. Even an empty mapping opts in.
+In this development step only preview and resolution are available for profiles.
+Enabling them blocks dispatch and changes to existing items pending support for ownership checks.
+The optional boolean `ownership` defaults to false. The optional `verification` mode
+accepts `off` (default), `report` or `required`. The optional `failure_review` names
+a read-only role and has no default. These settings only support preview in this step.
 A profile uses the app name `codex` or `claude`. Role commands use the vendor name
 `openai` or `claude`. Try this read-only command from either project layout.
 
@@ -145,7 +150,11 @@ looks up a saved assignment. A task, spec or plan retains its author and review
 policy after a handoff. Assignments live in `assignments/<artifact>/r<N>.json`
 in the work folder. For older work, the factory checks the task's implementer or
 document author's commit trailers. If attribution is unclear, record the owner's
-decision naming the vendor in decisions.md and give `--author`. Policy changes
+decision naming just the responsible vendor in decisions.md. For example, use
+the decision text `Owner: openai responsible` with the configured approver's name
+and a reason. Add `--author openai --decision D1` to the contextual resolve command
+if D1 is that decision. Existing assignments ignore new profile defaults unless
+an owner explicitly authorizes a new roster. Policy changes
 also need an owner decision for a new round. Use a unique decision ID, write
 the approver's name followed by a colon in the Decision column, and give a reason
 in the Why column. Preserve the original rounds.

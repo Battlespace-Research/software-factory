@@ -151,16 +151,26 @@ def _cmd_role_help(args: argparse.Namespace) -> int:
 
 
 def _role_project(project: Path | None):
-    """Discover opt-in profiles without applying legacy overrides implicitly."""
-    if project is not None:
-        file = project / PROJECT_CONFIG if project.is_dir() else project
-    else:
-        try:
-            file = find_project(Path.cwd()).records / PROJECT_CONFIG
-        except FileNotFoundError:
-            return None
+    """Use ambient settings only in projects that opted into profiles."""
+    from swfactory.config import _read_yaml
+    if project is not None and not project.exists():
+        raise FileNotFoundError(f"file not found: {project}")
+    if project is not None and project.is_file():
+        cfg = load_project_config(project)
+        return (project.parent, cfg) if cfg.orchestration is not None else (project, None)
+    try:
+        records = project_from_option(project).records
+    except (FileNotFoundError, ConfigError):
+        if project is None:
+            return None, None
+        raise
+    file = records / PROJECT_CONFIG
+    if project is None:
+        raw = _read_yaml(file)
+        if not isinstance(raw, dict) or "orchestration" not in raw:
+            return None, None
     cfg = load_project_config(file)
-    return cfg if cfg.orchestration is not None else None
+    return records, cfg if cfg.orchestration is not None else None
 
 
 def _cmd_preview(args: argparse.Namespace) -> int:
@@ -177,32 +187,26 @@ def _cmd_preview(args: argparse.Namespace) -> int:
 
 
 def _resolve_request(args: argparse.Namespace):
-    cfg = _role_project(args.project)
+    from swfactory.assignments import contextual_role
+    from swfactory.config import profile_table
+
+    records, cfg = _role_project(args.project)
     if not cfg:
-        if args.item or args.artifact:
+        if args.item or args.artifact or args.decision:
             raise ValueError("item context needs orchestration enabled")
-        return resolve_role(_load_role_table(args.project), args.role, args.host, args.author, args.fallback)
-    from swfactory.assignments import latest, recover_author
-    from swfactory.roles import ResolvedRole, profile_table
+        if records is not None:
+            args.project = records
+        return resolve_role(_load_role_table(records), args.role, args.host, args.author, args.fallback)
+    if args.role_command == "run":
+        raise ValueError("profile execution requires assignment dispatch support")
     if bool(args.item) != bool(args.artifact):
         raise ValueError("--item and --artifact go together")
     if args.item:
-        work = find_work_item(project_from_option(args.project).records, args.item).path
-        saved = latest(work, args.artifact)
-        if saved and args.role.startswith(("doc-reviewer-", "lens-")):
-            if args.author and args.author != saved["author"]:
-                raise ValueError("author conflicts with frozen assignment")
-            role = saved["policy"]["roles"].get(args.role)
-            if role is None:
-                raise ValueError("unknown role in saved policy")
-            return ResolvedRole(**role["fallback" if args.fallback else "resolved"])
-        if not saved and args.role.startswith(("doc-reviewer-", "lens-")):
-            known, mixed = recover_author(work, cfg, args.artifact)
-            if mixed or not (known or args.author):
-                raise ValueError("unknown original author, record an author decision and supply --author")
-            if known and args.author and known != args.author:
-                raise ValueError("author conflicts with recorded attribution")
-            args.author = known or args.author
+        work = find_work_item(records, args.item).path
+        return contextual_role(work, cfg, args.artifact, args.role, args.host, args.author,
+                               args.fallback, args.decision)
+    if args.decision:
+        raise ValueError("--decision requires an item and artifact")
     return resolve_role(profile_table(cfg, args.host), args.role, args.host, args.author, args.fallback)
 
 
@@ -221,8 +225,6 @@ def _cmd_role_resolve(args: argparse.Namespace) -> int:
 def _cmd_role_run(args: argparse.Namespace) -> int:
     try:
         r = _resolve_request(args)
-        if _role_project(args.project):
-            raise ValueError("profile execution requires assignment dispatch support")
         inv = plan_invocation(r, args.host, args.out, args.schema)
         if inv.kind == "main":
             print(f"run role {r.role} in the main session")
@@ -840,6 +842,7 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--project", type=Path)
     preview.set_defaults(handler=_cmd_preview)
     for sub in (resolve, run):
+        sub.add_argument("--decision", help="owner decision identifying the author")
         sub.add_argument("--item", help="work ID for an orchestration profile")
         sub.add_argument("--artifact", help="task ID, spec or plan")
         sub.add_argument("role", metavar="ROLE", help="a role name from roles.yaml")
@@ -1253,6 +1256,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     with sigterm_as_system_exit():
+        if handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
+                       _cmd_panel_combine, _cmd_gate):
+            try:
+                paths = project_from_option(args.work_dir if handler == _cmd_panel_combine else args.project)
+                if load_project_config(paths.records / PROJECT_CONFIG).orchestration is not None:
+                    return _print_problems(["orchestration is preview-only until dispatch guards are available"])
+            except (FileNotFoundError, ConfigError):
+                pass  # Keep the existing command's own diagnostics for missing or invalid configuration.
         return handler(args)
 
 

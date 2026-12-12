@@ -9,11 +9,11 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from swfactory.config import ProjectConfig
-from swfactory.gitutil import run_git
-from swfactory.roles import profile_peers, profile_table, resolve_role
-
-APPS = {"openai": "codex", "claude": "claude"}
+from swfactory.config import APPS, ProjectConfig, profile_peers, profile_table
+from swfactory.gitutil import ref_exists, run_git
+from swfactory.locate import find_project
+from swfactory.roles import ResolvedRole, resolve_role
+from swfactory.targets import read_targets, resolve_target_path, target_folder
 
 
 def digest(value: dict) -> str:
@@ -41,7 +41,7 @@ def read_round(work: Path, artifact: str, number: int) -> dict:
 
 def latest(work: Path, artifact: str) -> dict | None:
     files = artifact_dir(work, artifact).glob("r*.json")
-    number = max((int(p.stem[1:]) for p in files), default=0)
+    number = max((int(p.stem[1:]) for p in files if re.fullmatch(r"r[1-9][0-9]*", p.stem)), default=0)
     return read_round(work, artifact, number) if number else None
 
 
@@ -94,17 +94,27 @@ def recover_author(work: Path, cfg: ProjectConfig, artifact: str) -> tuple[str |
     item = work.name.split("-", 2)
     tag = "-".join(item[:2]) + ("" if docs else "/" + artifact)
     old = any((work / "reviews").glob(f"{artifact}-*"))
-    if not any((p / ".git").exists() for p in work.parents):
-        return None, old
+    repos = {work}
+    if not docs and cfg.layout == "beside":
+        project = find_project(work)
+        repos.add(project.root)
+        for target in read_targets(work):
+            repos.add(target_folder(project, resolve_target_path(project.root, target.path)))
     paths = ["--", artifact + ".md"] if docs else []
-    history = run_git(work, "log", "--format=%(trailers:key=Factory-Work,valueonly,separator=%x2C)%x1f"
-                      "%(trailers:key=Factory-Role,valueonly,separator=%x2C)%x1f%(trailers:key=Factory-Model,valueonly)",
-                      "--fixed-strings", "--grep=Factory-Work: " + tag, *paths)
     models = set()
-    for line in history.splitlines():
-        fields = line.split("\x1f")
-        if len(fields) == 3 and tag in fields[0].split(",") and fields[1] == role:
-            models.add(fields[2].split(" (")[0])
+    for repo in repos:
+        if not ref_exists(repo, "HEAD"):
+            continue
+        history = run_git(repo, "log", "--format=%(trailers:key=Factory-Work,valueonly,separator=%x2C)%x1f"
+                          "%(trailers:key=Factory-Role,valueonly,separator=%x2C)%x1f"
+                          "%(trailers:key=Factory-Model,valueonly,separator=%x2C)",
+                          "--fixed-strings", "--grep=Factory-Work: " + tag, *paths)
+        for line in history.splitlines():
+            fields = line.split("\x1f")
+            if len(fields) == 3 and tag in fields[0].split(",") and role in fields[1].split(","):
+                if "," in fields[2]:
+                    return None, True
+                models.add(fields[2].split(" (")[0])
     if not models:
         return None, old
     bindings = [profile_table(cfg, host).roles[role] for host in APPS]
@@ -116,50 +126,89 @@ def recover_author(work: Path, cfg: ProjectConfig, artifact: str) -> tuple[str |
     return None, True
 
 
+def _attribution(work, cfg, artifact, author, previous, decision, ambiguous=False):
+    if previous:
+        if author and previous["author"] != author:
+            raise ValueError("author conflicts with frozen assignment")
+        return previous["author"], previous["policy"]["origin"]
+    inferred, mixed = recover_author(work, cfg, artifact)
+    if inferred and author and author != inferred:
+        raise ValueError("author conflicts with recorded attribution")
+    author = inferred or author
+    if author not in APPS:
+        raise ValueError("unknown original author, supply --author")
+    if mixed or ambiguous:
+        if not decision:
+            raise ValueError("record an author decision and supply --author and --decision")
+        approved = _decision(work, cfg, decision)
+        if re.findall(r"\b(?:claude|openai)\b", approved["decision"].partition(":")[2]) != [author]:
+            raise ValueError("the decision must name the responsible author vendor")
+        inferred = author
+    return author, inferred
+
+
+def contextual_role(work, cfg, artifact, role, host, author, fallback, decision=None) -> ResolvedRole:
+    """Resolve a reviewer without writing the decision or making an assignment."""
+    saved = latest(work, artifact)
+    author, origin = _attribution(work, cfg, artifact, author, saved, decision)
+    if saved:
+        entry = saved["policy"]["roles"].get(role)
+        if entry is None:
+            raise ValueError("unknown role in saved policy")
+        return ResolvedRole(**entry["fallback" if fallback else "resolved"])
+    return resolve_role(profile_table(cfg, origin or host), role, origin or host, author, fallback)
+
+
+def _validate_identity(artifact, identity, revision):
+    if artifact in ("spec", "plan"):
+        if type(revision) is not int or revision < 1 or not re.fullmatch("[0-9a-f]{64}", identity):
+            raise ValueError("a document needs its SHA-256 and a positive revision")
+        return
+    commit = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+    if revision is not None:
+        raise ValueError("a task uses a commit instead of a document revision")
+    if re.fullmatch(commit, identity):
+        return
+    from swfactory.panel import parse_target_commits
+    targets = parse_target_commits(identity)
+    if len(targets) != len(identity.split(",")) or not all(re.fullmatch(commit, sha) for sha in targets.values()):
+        raise ValueError("expected unique targets and full commit IDs")
+
+
 def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str, author: str | None,
-           identity: str, roles: list[str], *, revision: str | None = None, decision: str | None = None,
+           identity: str, roles: list[str], *, revision: int | None = None, decision: str | None = None,
            ambiguous: bool = False, fresh: bool = False) -> dict:
-    """Persist a complete round before any invocation. Existing rounds are never replaced."""
+    """Save a document SHA-256 and integer revision, or a commit or formatted target commit map.
+
+    Older rounds are immutable. Only a cited decision applies today's settings to older work.
+    """
     if cfg.orchestration is None or number < 1 or not roles or not identity:
         raise ValueError("an opted-in project, round, roles and artifact identity are required")
+    _validate_identity(artifact, identity, revision)
     directory = artifact_dir(work, artifact)
     previous = latest(work, artifact)
     if number != (previous["round"] + 1 if previous else 1):
         raise ValueError("expected the next round")
-    if previous:
-        if author and previous["author"] != author:
-            raise ValueError("author conflicts with frozen assignment")
-        author = previous["author"]
-    else:
-        inferred, mixed = recover_author(work, cfg, artifact)
-        if inferred and author and author != inferred:
-            raise ValueError("author conflicts with the recorded attribution")
-        author = inferred or author
-        ambiguous = ambiguous or mixed
-    if host not in APPS or author not in APPS or (ambiguous and not previous and not decision):
-        raise ValueError("record the author decision and supply --author")
-    origin = previous["policy"]["origin"] if previous else host
-    policy = team(cfg, origin, author)
-    if previous and previous["policy"] != policy and not decision:
-        raise ValueError("review policy changed without a recorded decision")
+    author, origin = _attribution(work, cfg, artifact, author, previous, decision, ambiguous)
+    policy = previous["policy"] if previous and not decision else team(cfg, origin or host, author)
     roster = {role: members(policy, role) for role in roles}
     row = dict(version=1, item=work.name, artifact=artifact, round=number, identity=identity,
                revision=revision, fresh=fresh, author=author, policy=policy, roster=roster)
     if decision:
+        if any(read_round(work, artifact, n).get("change", {}).get("id") == decision for n in range(1, number)):
+            raise ValueError("decision already used for this artifact")
         approval = _decision(work, cfg, decision)
-        if ambiguous and not previous and not re.search(rf"\b{author}\b", approval["decision"]):
-            raise ValueError("the decision must name the responsible author vendor")
         row["change"] = dict(approval, effective_round=number,
                              old=previous["roster"] if previous else {}, new=roster)
     row["digest"] = digest(row)
     directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as stream:
-        tmp = Path(stream.name)
-        json.dump(row, stream, sort_keys=True, indent=2)
+    stream = tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False)
     try:
-        os.link(tmp, directory / f"r{number}.json")
+        with stream:
+            json.dump(row, stream, sort_keys=True, indent=2)
+        os.link(stream.name, directory / f"r{number}.json")
     finally:
-        tmp.unlink()
+        Path(stream.name).unlink(missing_ok=True)
     return row
 
 
@@ -182,10 +231,15 @@ def preview(cfg, rules, host: str, author: str, track: str, number: int) -> dict
         reviewers = []
         for peer in members(policy, name):
             first = peer["rounds"] == "first" and number > 1
-            sources = ["modelUsage (model only)"] if peer["provider"] == "claude" else []
+            main = policy["roles"][name]["resolved"]["run_as"] == "main"
+            sources, gaps = [], ["model", "effort"]
+            if peer["provider"] == "claude" and host != "claude" and not main:
+                sources, gaps = ["modelUsage (single model only)"], ["effort"]
+            elif peer["provider"] == "openai":
+                sources = ["host-reported (unverified)" if main else "thread_id (correlation only)"]
             reviewers.append(dict(peer, applicability="only if unresolved" if first and condition != "off" else condition,
                                   required=[] if mode == "off" else ["model", "effort"],
-                                  sources=sources, gaps=["effort"] if sources else ["model", "effort"],
+                                  sources=sources, gaps=gaps,
                                   evidence_ready=mode != "required"))
         assignments[name] = reviewers
     return dict(host=host, author=author, track=track, round=number, verification=mode,
