@@ -122,6 +122,18 @@ def begin_attempt(work: Path, row: dict, role: str, reviewer: str, *, reserve=No
         return token
 
 
+def replace_pending(receipt: Path, previous: dict, token: str, *, validate):
+    """Archive by copy, then atomically replace the old receipt, retaining all pending findings."""
+    archive = receipt.parent / "archive" / token / receipt.name
+    if archive.exists():
+        if json.loads(archive.read_bytes()) != previous:
+            raise ValueError("different receipt already archived")
+    else:
+        _replace(archive, json.dumps(previous).encode())
+    validate()
+    _replace(receipt, json.dumps(dict(previous, attempt=token)).encode())
+
+
 def finish_attempt(work: Path, row: dict, role: str, reviewer: str, token: str, output: bytes) -> Path:
     """The caller checks authority, target, current policy and evidence before publishing."""
     with _slot(work, row, role, reviewer) as (path, receipt):

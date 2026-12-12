@@ -109,6 +109,24 @@ Then hand each open task, in plan order, to the `task-loop` skill with the work 
 
 Before you tell the owner that a stage is done or the work is ready to merge, apply the verification-before-completion skill: show the evidence (command output, review verdicts, the tester's report), not a summary of it.
 
+### Resume a stopped reviewer command
+
+In report mode with ownership off, the original lead may retry the command
+normally or switch to a host reviewer from the same provider. First confirm
+the command has stopped. The option records that confirmation and never
+stops a process. Use the token printed by the blocked start, the same
+assignment and a separate reviewer session.
+
+```text
+sw-factory role evidence FEA-9 --assignment spec:r1:doc-reviewer-b:second --phase start --session independent --replace-stopped-command <token>
+```
+
+If interrupted, retry with the same token, lead, reviewer session and arguments.
+After a successful start, use the usual host finish for that reviewer. The
+original command is recorded as failed. Only the replacement can submit
+a result. This option cannot replace a host attempt or a tester, cannot
+be used on finish or with `--failed`, and cannot change the reviewed work.
+
 ## 4. Document reviews
 
 For orchestrated specs and plans, use a positive whole number or two positive

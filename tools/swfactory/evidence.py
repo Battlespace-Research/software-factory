@@ -182,14 +182,20 @@ def _last(folder: Path):
     if not paths:
         return 0, None
     number = max(int(p.stem.removeprefix("attempt-")) for p in paths)
+    if number != len(paths):
+        raise ValueError("invalid attempt history")
+    return number, _read_attempt(folder, number)
+
+
+def _read_attempt(folder, number):
     path = folder / f"attempt-{number}.json"
-    if number != len(paths) or not path.resolve().is_relative_to(folder.resolve()):
+    if not path.resolve().is_relative_to(folder.resolve()):
         raise ValueError("invalid attempt history")
     record = json.loads(path.read_bytes())
     if (not isinstance(record, dict) or record.get("version") != 1 or record.get("attempt") != number
             or record.get("digest") != digest({k: v for k, v in record.items() if k != "digest"})):
         raise ValueError("invalid evidence record")
-    return number, record
+    return record
 
 
 def _save(folder, record, *, create):
@@ -209,10 +215,40 @@ def _save(folder, record, *, create):
     return record
 
 
+def latest_attempt(work, row, role, reviewer):
+    return _last(_folder(work, dict(artifact=row["artifact"], round=row["round"], role=role, reviewer=reviewer)))
+
+
+def replacement_state(work, old, new, number, lead, metadata):
+    """Allow exactly the old command or its one pending successor. Caller holds the reviewer lock."""
+    folder = _folder(work, old)
+    index, latest = _last(folder)
+    if index not in (number, number + 1) or latest is None:
+        raise ValueError("a newer attempt superseded this replacement")
+    command = latest if index == number else _read_attempt(folder, number)
+
+    def matches(record, ctx, sample):
+        expected = _binding(work, ctx)
+        expected.update(requested=dict(model=ctx["model"], effort=ctx["effort"]),
+                        start_observation=asdict(host_observation(ctx["session"], sample)), allowed=False)
+        origin = record.get("lead_start", {})
+        if not isinstance(origin, dict) or any(origin.get(k) != lead.get(k)
+                                              for k in ("session_sha256", "host") if k in origin):
+            return False
+        return all(k in record and record[k] == v for k, v in expected.items())
+
+    if (not matches(command, old, None) or command.get("status") not in ("open", "failed")
+            or command.get("source") != "unknown"):
+        raise ValueError("the open command does not match the original lead and assignment")
+    if index != number and (command["status"] != "failed" or latest.get("status") != "open"
+                            or not matches(latest, new, metadata)):
+        raise ValueError("expected only the matching replacement reservation")
+    return latest
+
+
 def is_open(work, row, role, reviewer, run):
     """Only a current open attempt in the same ownership run blocks a retry."""
-    folder = _folder(work, dict(artifact=row["artifact"], round=row["round"], role=role, reviewer=reviewer))
-    _, previous = _last(folder)
+    _, previous = latest_attempt(work, row, role, reviewer)
     return bool(previous and previous["status"] == "open" and previous["run"] == run)
 
 

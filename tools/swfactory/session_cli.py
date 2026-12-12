@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from swfactory.assignments import artifact_dir, code_identity, latest, current_policy, same_revision
-from swfactory import roster, evidence
+from swfactory import roster, evidence, review_recovery
 from swfactory.mergegate import GATE_FILE
 from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
@@ -272,13 +272,21 @@ def role_run(args, paths, item, session, handler):
     def lead_sample():
         return session.last_lead if session else getattr(args, "lead_evidence", None)
 
+    # Always acquire the job guard before the reviewer lock, and release both during execution.
+    initial = check()
+    from swfactory.adapters import plan_invocation
+    command = plan_invocation(args.saved_role, args.host, output, args.schema).kind == "command"
+    pending = roster._receipt(item.path, initial, args.role, args.reviewer).with_suffix(".native.json")
     with session.job(key, resolve, worker_ok=True, output=output) if session else nullcontext() as job:
-        with job.publish() if job else nullcontext() as actor:
+        # A spawn hint must not create even a lock file in the reports directory.
+        reservation = record_lock(item.path, pending) if command else nullcontext()
+        with (job.publish() if job else nullcontext()) as actor, reservation:
             row = check()
+            if row != initial:
+                raise Refused("superseded assignment")
             validate_request(args, item.path, row, roster.due(item.path, row)[0])
             # A host spawn instruction has no output yet. Native start reserves its own attempt.
-            from swfactory.adapters import plan_invocation
-            if plan_invocation(args.saved_role, args.host, output, args.schema).kind != "command":
+            if not command:
                 return handler(args)
             args.capture_evidence = row["policy"]["verification"] == "report"
 
@@ -288,14 +296,17 @@ def role_run(args, paths, item, session, handler):
 
             token = roster.begin_attempt(item.path, row, args.role, args.reviewer,
                                          reserve=reserve if args.capture_evidence else None)
+            # A new command supersedes any incomplete host handoff for this exact reviewer.
+            review_recovery.marker_path(pending).unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
         with tempfile.TemporaryDirectory(prefix="sw-factory-") as stage:
             args.out = Path(stage) / output.name
             code = handler(args)
-            with job.publish() if job else nullcontext() as actor:
+            with (job.publish() if job else nullcontext()) as actor, record_lock(item.path, pending):
                 if not job:
                     check_unowned(load_project_config(paths.records / PROJECT_CONFIG), args)
-                if check() != row:
-                    raise Refused("superseded assignment")
+                if check() != row or roster.open_token(item.path, row, args.role, args.reviewer) != token:
+                    raise Refused("superseded assignment or attempt")
                 output_bytes = None if code else args.out.read_bytes()
                 if args.capture_evidence:
                     ctx = command_context(row, args, output, token, actor)
@@ -427,8 +438,13 @@ def claim_native_session(work, row, role, reviewer, session):
 def native_evidence(args, paths=None, item=None, lead=None):
     if not item:
         raise ValueError("evidence requires an opted-in project")
+    replace = getattr(args, "replace_stopped_command", None)
+    if replace is not None and (args.phase != "start" or args.failed or lead or args.reply):
+        raise Refused("replacement requires a reviewer start in report mode with ownership off")
     binding = assignment(paths, item, args.assignment)
     if binding["role"] == "tester":
+        if replace is not None:
+            raise Refused("cannot replace a tester command")
         from swfactory.tester_dispatch import native_evidence as native_tester
         return native_tester(args, paths, item, lead, binding)
     row = binding["frozen"]
@@ -457,16 +473,36 @@ def native_evidence(args, paths=None, item=None, lead=None):
     pending = roster._receipt(work, row, role, name).with_suffix(".native.json")
     identity = dict(host=host, leader=leader, session=args.session, run=run, assignment=row["digest"])
     with record_lock(work, pending):
+        if assignment(paths, item, args.assignment) != binding:
+            raise Refused("superseded assignment")
         current = roster.open_token(work, row, role, name)
         prior = json.loads(pending.read_bytes()) if pending.is_file() else None
         if prior is not None and not isinstance(prior, dict):
             raise ValueError("invalid native attempt record")
-        if args.phase == "start":
+        if replace is not None:
+            def validate():
+                cfg = load_project_config(paths.records / PROJECT_CONFIG)
+                if (not capture or not cfg.orchestration or cfg.orchestration["ownership"]
+                        or os.getenv("SW_FACTORY_SESSION") != leader or os.getenv("SW_FACTORY_HOST") != host
+                        or assignment(paths, item, args.assignment) != binding):
+                    raise Refused("replacement requires the original assignment and lead in report mode with ownership off")
+                check_unowned(cfg, args)
+
+            validate()
+            record = review_recovery.replace(
+                work, binding, pending, replace, identity, meta, observed, validate=validate,
+                claim=lambda: claim_native_session(work, row, role, name, args.session))
+        elif args.phase == "start":
+            if review_recovery.marker_path(pending).exists() and current:
+                raise Refused(f"resume the interrupted replacement for {current} or retry the command")
             if args.failed:
                 raise ValueError("--failed requires --phase finish")
             if current and prior and prior.get("token") == current and prior.get("run") == run:
                 raise Refused("a host attempt is already open")
             if capture and current and evidence.is_open(work, row, role, name, run):
+                if not lead:
+                    raise Refused("an attempt is already open. Confirm the command stopped before retrying "
+                                  f"--phase start with --replace-stopped-command {current}")
                 raise Refused("an attempt is already open")
             record = {"status": "open"}
 

@@ -1004,6 +1004,10 @@ def build_parser() -> argparse.ArgumentParser:
     evidence.add_argument("--phase", required=True, choices=("start", "finish"))
     evidence.add_argument("--session", required=True)
     evidence.add_argument("--failed", action="store_true", help="close a failed host attempt without a reply")
+    evidence.add_argument("--replace-stopped-command", metavar="TOKEN",
+                          help="original lead only, report mode with ownership off. Confirm the reviewer command "
+                          "has stopped and retry --phase start with the same token and separate reviewer session. "
+                          "Never stops a process. Excludes testers, native attempts and --failed.")
     evidence.add_argument("--metadata", type=Path)
     evidence.add_argument("--reply", type=Path, help="external native tester reply on finish")
     evidence.add_argument("--project", type=Path)
@@ -1457,6 +1461,12 @@ def _dispatch(args, handler):
         raw = _read_yaml(paths.records / PROJECT_CONFIG)
         if isinstance(raw, dict) and "orchestration" in raw:
             cfg = load_project_config(paths.records / PROJECT_CONFIG)
+            if handler == session_cli.native_evidence and args.replace_stopped_command is not None:
+                if ":tester:" in args.assignment:
+                    raise Refused("cannot replace a tester command")
+                if (args.phase != "start" or args.failed or args.reply or cfg.orchestration["ownership"]
+                        or cfg.orchestration["verification"] != "report"):
+                    raise Refused("replacement requires a reviewer start in report mode with ownership off")
             if handler == _cmd_panel_combine:
                 name = args.work_dir.resolve().name
             elif handler in (_cmd_role_run, _cmd_freeze):
