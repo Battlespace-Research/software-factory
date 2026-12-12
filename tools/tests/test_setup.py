@@ -746,7 +746,9 @@ def snapshot_all(folder: Path) -> dict[str, bytes | None]:
 
 def test_in_repo_setup_creates_tailoring(repo):
     res = setup_project(repo, make_answers())
-    assert (repo / "TAILORING.md").read_bytes() == (factory_home() / "templates/project/TAILORING.md").read_bytes()
+    # Setup writes the template with LF endings; a Windows checkout may hold it with CRLF.
+    template = (factory_home() / "templates/project/TAILORING.md").read_bytes().replace(b"\r\n", b"\n")
+    assert (repo / "TAILORING.md").read_bytes() == template
     assert (repo / "TAILORING.md").read_text(encoding="utf-8").startswith("# Tailoring\n")
     assert repo / "TAILORING.md" in res.created
 
