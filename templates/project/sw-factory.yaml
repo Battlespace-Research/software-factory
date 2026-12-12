@@ -88,7 +88,7 @@ roles: {}
 github_mirror: false
 
 # Optional team profiles. Omit this entire section to retain the original workflow.
-# Lead sessions are available. Enabling profiles still blocks dispatch and managed edits.
+# To coordinate handoffs on this machine, enable ownership and use session commands.
 # Replace the sample bindings with ones available in your installation.
 # orchestration:
 #   ownership: false

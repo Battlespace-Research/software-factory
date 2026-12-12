@@ -334,3 +334,226 @@ def test_legacy_project_keeps_handler_diagnostics(project, records, monkeypatch)
     monkeypatch.setattr(cli, "_cmd_work_set_status", legacy)
     assert cli._dispatch(Namespace(project=records), legacy) == 42
 
+ASSIGNMENT = "T1:r1:lens-correctness:primary"
+
+
+@pytest.fixture
+def owned(records, monkeypatch):
+    from swfactory.sessions import Session
+
+    session = Session(records, "FEA-1")
+    lead = session.acquire("codex", "same")["run"]
+    identify(monkeypatch, lead)
+    output = records / "T1-r1-correctness.md"
+    row = dict(role="lens-correctness", output=str(output), policy={"require": ["a"]}, revision="abc",
+               targets={"project": "aaa"}, round=1, reviewer="primary", attempt=1)
+    return session, lead, row
+
+
+def test_worker_cannot_publish_another_assignment(owned, records, monkeypatch):
+    from swfactory.sessions import Refused
+
+    session, lead, row = owned
+    resolve = lambda key: row
+    grant = session.register("helper", ASSIGNMENT, resolve)
+    identify(monkeypatch, grant["run"], "helper")
+    assert session.check()["assignment"] == ASSIGNMENT
+    before = session.path.read_bytes()
+    wrong = records / "T1-r1-design.md"
+    for assignment, output in [(ASSIGNMENT, str(wrong)), ("T2:r1:lens-correctness:primary", row["output"])]:
+        with pytest.raises(Refused):
+            with session.job(assignment, resolve, worker_ok=True, output=output):
+                wrong.write_text("unauthorized")
+    with pytest.raises(Refused), session.mutation():
+        wrong.touch()
+    assert not wrong.exists() and session.path.read_bytes() == before
+    with session.job(ASSIGNMENT, resolve, worker_ok=True, output=row["output"]) as job:
+        assert ASSIGNMENT in session.status()["jobs"]
+        with job.publish():
+            (records / "T1-r1-correctness.md").write_text("ok")
+    assert not session.status()["jobs"]
+    identify(monkeypatch, lead)
+    session.unregister("helper")
+    identify(monkeypatch, grant["run"], "helper")
+    with pytest.raises(Refused):
+        session.check()
+
+
+def test_transitions(owned, monkeypatch):
+    from swfactory.sessions import Refused
+
+    session, lead, row = owned
+    resolve = lambda key: row
+    grant = session.register("helper", ASSIGNMENT, resolve)
+    for name in ("helper", "second"):
+        with pytest.raises(Refused):
+            session.register(name, ASSIGNMENT, resolve)
+    with pytest.raises(Refused):
+        session.release("worker still registered")
+    identify(monkeypatch, grant["run"], "helper")
+    with pytest.raises(Refused):
+        session.begin(ASSIGNMENT, resolve)
+    with session.job(ASSIGNMENT, resolve, worker_ok=True, output=row["output"]):
+        identify(monkeypatch, lead)
+        with pytest.raises(Refused):
+            session.unregister("helper")
+    session.unregister("helper")
+    session.begin(ASSIGNMENT, resolve)
+    with pytest.raises(Refused):
+        session.release("native job still running")
+    with pytest.raises(Refused):
+        session.begin(ASSIGNMENT, resolve)
+    with pytest.raises(Refused):
+        session.end("another", resolve)
+    session.end(ASSIGNMENT, resolve)
+    with pytest.raises(Refused):
+        session.end(ASSIGNMENT, resolve)
+    session.release("done")
+
+
+@pytest.mark.parametrize("field", ["policy", "revision", "targets", "round", "reviewer", "attempt", "role", "output"])
+def test_stale_completion_cannot_overwrite(owned, field, records):
+    from swfactory.sessions import Refused
+
+    session, _, row = owned
+    destination = records / "T1-r1-correctness.md"
+    destination.write_text("current")
+    with session.job(ASSIGNMENT, lambda key: row, output=row["output"]) as job:
+        row[field] = "changed"
+        with pytest.raises(Refused), job.publish():
+            destination.write_text("stale")
+    assert destination.read_text() == "current"
+    assert session.status()["jobs"] == {}
+
+
+def test_recovery_during_job_keeps_successor(owned, monkeypatch):
+    from swfactory.sessions import Refused
+
+    session, lead, row = owned
+    resolve = lambda key: row
+    worker = session.register("helper", ASSIGNMENT, resolve)["run"]
+    identify(monkeypatch, worker, "helper")
+    with session.job(ASSIGNMENT, resolve, worker_ok=True, output=row["output"]) as job:
+        session.recover(lead, True, True, "owner stopped work")
+        identify(monkeypatch, session.acquire("codex", "same")["run"])
+        session.begin(ASSIGNMENT, resolve)
+        before = session.path.read_bytes()
+        with pytest.raises(Refused), job.publish():
+            pytest.fail("stale job published")
+    assert session.path.read_bytes() == before
+    identify(monkeypatch, worker, "helper")
+    with pytest.raises(Refused):
+        session.check()
+
+
+def test_exception_cleans_up_but_leaves_access_control(owned, monkeypatch):
+    from swfactory.sessions import Refused
+
+    session, _, row = owned
+    with pytest.raises(KeyboardInterrupt), session.job(ASSIGNMENT, lambda key: row):
+        raise KeyboardInterrupt
+    assert not session.status()["jobs"]
+    with session.mutation():
+        pass
+    monkeypatch.delenv("SW_FACTORY_RUN")
+    with pytest.raises(Refused), session.mutation():
+        pytest.fail("anonymous change")
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_all_mutations_refuse_without_current_lead(records, project, owned, stale, monkeypatch, capsys):
+    from swfactory.cli import main
+
+    session, _, _ = owned
+    if stale:
+        identify(monkeypatch, "expired")
+    else:
+        monkeypatch.delenv("SW_FACTORY_SESSION")
+    commands = [
+        "work set-status FEA-1 --stage review --state done --next wait --note test",
+        "approve FEA-1 plan --rev 1 --approver Name --commit abc --quote test",
+        "target start FEA-1 .", "target finish FEA-1 .",
+        "gate FEA-1 --spot-check test",
+        "role run lens-correctness --item FEA-1 --artifact T1 --round 1 --host openai --prompt input --out invalid",
+    ]
+    project_args = ["--project", str(records)]
+    argv = [command.split() + project_args for command in commands]
+    argv.append(["panel", "combine", str(project), "--task", "T1", "--round", "1"])
+
+    def snapshot():
+        return ({p: p.read_bytes() for p in project.rglob("*") if p.is_file()},
+                run_git(records, "for-each-ref"), session.path.read_bytes())
+
+    before = snapshot()
+    for args in argv:
+        assert main(args) == 1, args
+        assert "SW_FACTORY" in capsys.readouterr().err
+        assert snapshot() == before
+
+
+def test_prompt_observer_stays_external(project, records, tmp_path):
+    from swfactory.cli import main
+
+    template = tmp_path / "example.md"
+    template.write_text("External prompt")
+    for output, expected in [(project / "malicious.md", 1), (tmp_path / "safe.md", 0)]:
+        assert main(["prompt", "render", str(template), "--out", str(output)]) == expected
+        assert output.exists() == (expected == 0)
+
+
+def test_cli_worker_redirect_and_stale_publication(records, project, owned, monkeypatch, tmp_path, capsys):
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from swfactory import cli
+    from swfactory.assignments import freeze
+    from swfactory.config import load_project_config
+
+    monkeypatch.delenv("FACTORY_HOME", raising=False)
+    session, lead, _ = owned
+    spec = project / "spec.md"
+    spec.write_text("content")
+    cfg = load_project_config(records / "sw-factory.yaml")
+    fixture = tmp_path / project.name
+    freeze(fixture, cfg, "spec", 1, "openai", "openai", sha256(spec.read_bytes()).hexdigest(),
+           ["doc-reviewer-b"], revision=1)
+    directory = project / "assignments/spec"
+    directory.mkdir(parents=True)
+    (directory / "r1.json").write_bytes((fixture / "assignments/spec/r1.json").read_bytes())
+    project_args = ["--project", str(records)]
+    key = "spec:r1:doc-reviewer-b:primary"
+    assert cli.main(["session", "register", "FEA-1", "--worker", "helper",
+                     "--assignment", key, *project_args]) == 0
+    identify(monkeypatch, json.loads(capsys.readouterr().out)["run"], "helper")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("review")
+    output = project / "reviews/spec-r1-doc-reviewer-b.md"
+    output.parent.mkdir()
+    output.write_text("old")
+    invocations = []
+
+    def run(inv, role, text, staged, **kwargs):
+        assert staged != output
+        assert key in session.status()["jobs"]
+        invocations.append(staged)
+        staged.write_text("current")
+        if len(invocations) == 2:
+            spec.write_text("edited during call")
+        return SimpleNamespace(ok=True, out_path=staged)
+
+    monkeypatch.setattr(cli, "run_invocation", run)
+
+    def invoke(out):
+        return cli.main(["role", "run", "doc-reviewer-b", "--item", "FEA-1", "--artifact", "spec",
+                         "--round", "1", "--host", "openai", "--prompt", str(prompt), "--out", str(out),
+                         *project_args])
+
+    assert invoke(project / "wrong.md") == 1
+    assert not invocations and not (project / "wrong.md").exists()
+    assert invoke(output) == 0
+    assert output.read_text() == "current"
+    output.write_text("newer")
+    assert invoke(output) == 1
+    assert output.read_text() == "newer" and not session.status()["jobs"]
+    identify(monkeypatch, lead)
+    assert cli.main(["session", "unregister", "FEA-1", "--worker", "helper", *project_args]) == 0

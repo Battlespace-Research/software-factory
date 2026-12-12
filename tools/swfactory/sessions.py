@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -88,7 +89,44 @@ def _valid(state, item):
                 and _lead(entry.get("owner")) and _text(entry.get("note")) and _text(entry.get("at"))
                 and isinstance(entry.get("snapshot"), dict)):
             return False
-    return (state["owner"] is None or _lead(state["owner"])) and not state["workers"] and not state["jobs"]
+    owner, workers, jobs = state["owner"], state["workers"], state["jobs"]
+    if owner is None:
+        return not workers and not jobs
+    if not _lead(owner):
+        return False
+    assigned = set()
+    for name, grant in workers.items():
+        if not (isinstance(grant, dict) and grant.get("session") == name and name != owner["session"]
+                and all(_text(grant.get(k)) for k in ("session", "run", "assignment", "output", "digest"))
+                and grant["assignment"] not in assigned and grant.get("lead") == owner["run"]):
+            return False
+        assigned.add(grant["assignment"])
+    for key, job in jobs.items():
+        if not (isinstance(job, dict) and _text(key) and job.get("lead") == owner["run"]
+                and all(_text(job.get(k)) for k in ("session", "run", "token", "output", "digest"))
+                and job.get("kind") in ("command", "native")):
+            return False
+        actor = owner if job["session"] == owner["session"] else workers.get(job["session"])
+        if not actor or actor["run"] != job["run"]:
+            return False
+        if actor != owner and (actor["assignment"] != key or job["kind"] != "command"
+                               or actor["output"] != job["output"] or actor["digest"] != job["digest"]):
+            return False
+    return True
+
+
+def _binding(resolve, key, output=None):
+    row = resolve(key)
+    if not isinstance(row, dict) or not _text(row.get("output")):
+        raise ValueError("assignment needs a designated output")
+    if output is not None and str(output) != row["output"]:
+        raise Refused("output differs from the assignment")
+    data = json.dumps(row, sort_keys=True, allow_nan=False).encode()
+    return dict(output=row["output"], digest=hashlib.sha256(data).hexdigest())
+
+
+def _matches(row, binding):
+    return row["digest"] == binding["digest"] and row["output"] == binding["output"]
 
 
 class Session:
@@ -171,6 +209,9 @@ class Session:
         owner = state["owner"]
         if owner and session == owner["session"] and run == owner["run"]:
             return "lead", owner
+        worker = state["workers"].get(session)
+        if worker and run == worker["run"]:
+            return "worker", worker
         raise Refused(f"{self.item}: missing or stale SW_FACTORY_SESSION or SW_FACTORY_RUN")
 
     def _require_lead(self, state):
@@ -208,3 +249,94 @@ class Session:
             if not state["owner"] or state["owner"]["run"] != expected_run:
                 raise Refused("the expected run is no longer current")
             return self._transfer(state, "recover", note, snapshot)
+
+    @contextmanager
+    def mutation(self):
+        """Check and execute one short mutation in a single critical section."""
+        with _lock(self.path):
+            yield self._require_lead(self._read())
+
+    def register(self, worker, assignment, resolve):
+        if not _text(worker) or not _text(assignment):
+            raise ValueError("expected --worker and --assignment")
+        with self._edit() as state:
+            owner = self._require_lead(state)
+            workers = state["workers"]
+            if (worker == owner["session"] or worker in workers or assignment in state["jobs"]
+                    or any(g["assignment"] == assignment for g in workers.values())):
+                raise Refused("worker or assignment already in use")
+            run = uuid.uuid4().hex
+            workers[worker] = dict(session=worker, lead=owner["run"], run=run, assignment=assignment,
+                                   **_binding(resolve, assignment))
+            return self._reply(state, "register", run=run, worker=worker, assignment=assignment)
+
+    def unregister(self, worker):
+        with self._edit() as state:
+            self._require_lead(state)
+            if worker not in state["workers"] or any(j["session"] == worker for j in state["jobs"].values()):
+                raise Refused("worker is missing or busy")
+            del state["workers"][worker]
+            return self._reply(state, "unregister", worker=worker)
+
+    def _start(self, state, key, resolve, kind, worker_ok=False, output=None):
+        identity, actor = self._identity(state)
+        if identity == "worker":
+            if not worker_ok or key != actor["assignment"] or str(output) != actor["output"]:
+                raise Refused("worker must run only the registered assignment and output")
+        elif any(w["assignment"] == key for w in state["workers"].values()):
+            raise Refused("assignment belongs to a worker")
+        if key in state["jobs"]:
+            raise Refused("job already active")
+        binding = _binding(resolve, key, output)
+        if identity == "worker" and not _matches(actor, binding):
+            raise Refused("worker assignment changed")
+        if any(j["output"] == binding["output"] for j in state["jobs"].values()):
+            raise Refused("output already in use")
+        job = dict(kind=kind, token=uuid.uuid4().hex, lead=state["owner"]["run"],
+                   session=actor["session"], run=actor["run"], **binding)
+        state["jobs"][key] = job
+        return job
+
+    def begin(self, assignment, resolve):
+        with self._edit() as state:
+            self._start(state, assignment, resolve, "native")
+            return self._reply(state, "begin", assignment=assignment)
+
+    def end(self, assignment, resolve):
+        with self._edit() as state:
+            self._require_lead(state)
+            job = state["jobs"].get(assignment)
+            if not job or job["kind"] != "native" or not _matches(job, _binding(resolve, assignment)):
+                raise Refused("no matching native job")
+            del state["jobs"][assignment]
+            return self._reply(state, "end", assignment=assignment)
+
+    @contextmanager
+    def job(self, key, resolve, *, worker_ok=False, output=None):
+        """Record the job before releasing the lock. Never hold it across a model call."""
+        with self._edit() as state:
+            job = self._start(state, key, resolve, "command", worker_ok, output)
+        try:
+            yield _Job(self, key, job, resolve)
+        finally:
+            with _lock(self.path):
+                state = self._read()
+                if state["jobs"].get(key) == job:
+                    del state["jobs"][key]
+                    _replace(self.path, state)
+
+
+class _Job:
+    def __init__(self, session, key, record, resolve):
+        self.session, self.key, self.record, self.resolve = session, key, record, resolve
+
+    @contextmanager
+    def publish(self):
+        """Hold the item lock across final validation and the actual replacement."""
+        with _lock(self.session.path):
+            state = self.session._read()
+            _, actor = self.session._identity(state)
+            if (state["jobs"].get(self.key) != self.record or actor["run"] != self.record["run"]
+                    or not _matches(self.record, _binding(self.resolve, self.key))):
+                raise Refused("stale job, identity or assignment changed")
+            yield

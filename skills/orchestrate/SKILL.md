@@ -13,6 +13,23 @@ A project in the beside layout keeps its records in a git repo of their own and 
 
 Uses skills: grilling, research, to-spec, writing-plans, verification-before-completion, handoff
 
+## Ownership on either host
+
+If the project enables orchestration ownership, check the current lead before any item writes.
+After item creation, run `sw-factory session status ID`. An observer can read records, inspect
+diffs and preview roles. Render observer prompts only in external staging. To lead an unowned
+item, use `sw-factory session acquire ID --host codex --session SESSION` or use `--host claude`.
+Use the actual host session ID. Set SW_FACTORY_SESSION and SW_FACTORY_RUN from that acquisition
+in this session only. Before each edit, dispatch or commit run `sw-factory session check ID`.
+Require the current lead identity. Stop if the saved handoff differs from branch, revisions,
+local changes, approval files or pending work. Use the same explicit records directory for
+separate records when running from different checkouts.
+
+Finish all jobs, unregister workers and run `sw-factory session release ID --note "Pending work"`
+when transferring control. If a lead crashes, confirm with the owner that the affected runs
+are stopped. Only then run `sw-factory session recover ID --expected-run RUN --owner-confirmed --drained --note "Reason"`
+against that specific run. Acquire again using a new run ID. Never assume a stale owner has expired.
+
 ## Names used below
 
 | Name | Meaning |

@@ -3,9 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import tempfile
 from pathlib import Path
 
-from swfactory.config import PROJECT_CONFIG, load_project_config
+from swfactory.assignments import latest
+from swfactory.mergegate import GATE_FILE, format_target_commits
+from swfactory.roles import ResolvedRole
+from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
 from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import find_project
 from swfactory.sessions import HOSTS, Refused, Session
@@ -16,7 +22,7 @@ from swfactory.workitems import find_work_item
 def add_commands(commands):
     session = commands.add_parser("session", help="manage the lead of an item")
     actions = session.add_subparsers(dest="action", required=True)
-    for name in ("status", "acquire", "check", "release", "recover"):
+    for name in ("status", "acquire", "check", "release", "recover", "register", "unregister", "begin", "end"):
         action = actions.add_parser(name)
         action.add_argument("id")
         action.add_argument("--project", type=Path)
@@ -31,6 +37,10 @@ def add_commands(commands):
             action.add_argument("--expected-run", required=True)
             action.add_argument("--owner-confirmed", action="store_true")
             action.add_argument("--drained", action="store_true")
+        if name in ("register", "unregister"):
+            action.add_argument("--worker", required=True)
+        if name in ("register", "begin", "end"):
+            action.add_argument("--assignment", required=True)
         action.set_defaults(handler=command)
 
 
@@ -72,7 +82,18 @@ def command(args):
                 raise
             return {"error": str(exc)}
 
-    if args.action == "status":
+    def resolve(key):
+        return assignment(paths, item, key)
+
+    if args.action == "register":
+        result = session.register(args.worker, args.assignment, resolve)
+    elif args.action == "unregister":
+        result = session.unregister(args.worker)
+    elif args.action == "begin":
+        result = session.begin(args.assignment, resolve)
+    elif args.action == "end":
+        result = session.end(args.assignment, resolve)
+    elif args.action == "status":
         result = session.status()
     elif args.action == "acquire":
         if cfg.orchestration["verification"] == "required":
@@ -88,3 +109,121 @@ def command(args):
         raise ValueError("unknown session action")
     print(json.dumps(result, indent=2))
     return 0
+
+
+def _destination(work, name):
+    path = work / "reviews" / name
+    if path.resolve() != work.resolve() / "reviews" / name or ":" in name:
+        raise Refused("review destination must stay inside the item")
+    return path.resolve()
+
+
+def assignment(paths, item, key):
+    """Re-read the exact assignment and the inputs that make an in-flight result current."""
+    match = re.fullmatch(r"([^:]+):r([1-9][0-9]*):([a-z][a-z0-9-]*):([a-z][a-z0-9-]{0,31})", key)
+    if not match:
+        raise ValueError("expected artifact:rN:role:reviewer")
+    artifact, number, role, reviewer = match.groups()
+    work = item.path
+    row = latest(work, artifact)
+    if not row or row["round"] != int(number):
+        raise Refused("no current assignment for this round")
+    roster = row["roster"].get(role, [])
+    choices = [m for m in roster if m["id"] == reviewer and (number == "1" or m["rounds"] == "all")]
+    if len(choices) != 1:
+        raise Refused("no unique assignment for this reviewer and round")
+    if artifact in ("spec", "plan"):
+        if not role.startswith("doc-reviewer-"):
+            raise Refused("expected a document reviewer")
+        revision = _sha(work / f"{artifact}.md")
+        label = role
+    else:
+        if not role.startswith("lens-"):
+            raise Refused("expected a code lens")
+        revision = (format_target_commits(target_heads(paths, item)) if paths.layout == "beside"
+                    else run_git(paths.records, "rev-parse", "HEAD"))
+        label = role.removeprefix("lens-")
+    if revision != row["identity"]:
+        raise Refused("artifact has changed since this assignment was frozen")
+    suffix = "" if reviewer == "primary" else f"--{reviewer}"
+    output = _destination(work, f"{artifact}-r{number}-{label}{suffix}.md")
+    attempts = work / "assignments" / artifact / f"r{number}" / f"{role}--{reviewer}"
+    return dict(output=str(output), role=role, reviewer=choices[0], frozen=row, revision=revision,
+                attempt={p.name: _sha(p) for p in attempts.glob("attempt-*.json")})
+
+
+def _resolved(binding, args):
+    row, member = binding["frozen"], binding["reviewer"]
+    if args.author and args.author != row["author"]:
+        raise Refused("author conflicts with the frozen assignment")
+    primary = row["policy"]["roles"][args.role]
+    if args.reviewer == "primary":
+        return ResolvedRole(**primary["fallback" if args.fallback else "resolved"])
+    if args.fallback or member["provider"] not in ("openai", "claude"):
+        raise Refused("no matching command adapter or fallback for this peer")
+    return ResolvedRole(args.role, member["provider"], member["model"], member["effort"],
+                        "headless", "read-only", False)
+
+
+def _publish(source, output):
+    # A staging directory may be on another volume. Replace via a same-directory temporary file.
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
+        path = Path(stream.name)
+    try:
+        path.write_bytes(source.read_bytes())
+        os.replace(path, output)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def role_run(args, paths, item, session, handler):
+    if not args.artifact or not args.round:
+        raise ValueError("supply --item, --artifact and --round for this assignment")
+    key = f"{args.artifact}:r{args.round}:{args.role}:{args.reviewer}"
+    output = args.out.resolve()
+
+    def resolve(key):
+        binding = assignment(paths, item, key)
+        args.saved_role = _resolved(binding, args)
+        return binding
+
+    with session.job(key, resolve, worker_ok=True, output=output) as job:
+        with tempfile.TemporaryDirectory(prefix="sw-factory-") as stage:
+            args.out = Path(stage) / output.name
+            code = handler(args)
+            if code:
+                return code
+            with job.publish():
+                _publish(args.out, output)
+    print(f"wrote {output}")
+    return 0
+
+
+def gate(args, paths, item, session, handler):
+    def resolve(key):
+        return dict(output=str(item.path / GATE_FILE), snapshot=_snapshot(paths, item),
+                    assignments={str(p): _sha(p) for p in (item.path / "assignments").rglob("*.json")},
+                    reviews={str(p): _sha(p) for p in (item.path / "reviews").glob("*") if p.is_file()})
+
+    with session.job("gate", resolve) as job:
+        args.gate_job = job
+        return handler(args)
+
+
+def observer_output(args):
+    output = args.out.resolve()
+    for candidate in (output.parent, Path.cwd(), args.from_review_md):
+        # The bundled REVIEW.md is a template. Its neighboring YAML still has placeholders.
+        if candidate is None or candidate.resolve() == (factory_home() / "templates/project/REVIEW.md").resolve():
+            continue
+        try:
+            paths = find_project(candidate)
+        except FileNotFoundError:
+            continue
+        if not (output.is_relative_to(paths.records) or output.is_relative_to(paths.root)
+                or (output.exists() and output.stat().st_nlink > 1)):
+            continue
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        if (cfg.orchestration or {}).get("ownership"):
+            raise Refused("render observer prompts to an external staging folder")

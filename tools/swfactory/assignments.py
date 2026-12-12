@@ -105,7 +105,7 @@ def recover_author(work: Path, cfg: ProjectConfig, artifact: str) -> tuple[str |
     for repo in repos:
         if not ref_exists(repo, "HEAD"):
             continue
-        history = run_git(repo, "log", "--format=%(trailers:key=Factory-Work,valueonly,separator=%x2C)%x1f"
+        history = run_git(repo, "log", "--all", "--format=%(trailers:key=Factory-Work,valueonly,separator=%x2C)%x1f"
                           "%(trailers:key=Factory-Role,valueonly,separator=%x2C)%x1f"
                           "%(trailers:key=Factory-Model,valueonly,separator=%x2C)",
                           "--fixed-strings", "--grep=Factory-Work: " + tag, *paths)
@@ -150,16 +150,23 @@ def _attribution(work, cfg, artifact, author, previous, decision, ambiguous=Fals
 def contextual_role(work, cfg, artifact, role, host, author, fallback, decision=None) -> ResolvedRole:
     """Resolve a reviewer without writing the decision or making an assignment."""
     saved = latest(work, artifact)
+    if decision:
+        _decision(work, cfg, decision)
     author, origin = _attribution(work, cfg, artifact, author, saved, decision)
     if saved:
         entry = saved["policy"]["roles"].get(role)
         if entry is None:
             raise ValueError("unknown role in saved policy")
+        if entry["resolved"]["run_as"] == "main":
+            return resolve_role(profile_table(cfg, host), role, host, author, fallback)
         return ResolvedRole(**entry["fallback" if fallback else "resolved"])
-    return resolve_role(profile_table(cfg, origin or host), role, origin or host, author, fallback)
+    current = resolve_role(profile_table(cfg, host), role, host, author, fallback)
+    if current.run_as == "main" or not origin or origin == host:
+        return current
+    return resolve_role(profile_table(cfg, origin), role, origin, author, fallback)
 
 
-def _validate_identity(artifact, identity, revision):
+def _validate_identity(work, cfg, artifact, identity, revision):
     if artifact in ("spec", "plan"):
         if type(revision) is not int or revision < 1 or not re.fullmatch("[0-9a-f]{64}", identity):
             raise ValueError("a document needs its SHA-256 and a positive revision")
@@ -167,10 +174,17 @@ def _validate_identity(artifact, identity, revision):
     commit = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
     if revision is not None:
         raise ValueError("a task uses a commit instead of a document revision")
+    recorded = {target.path for target in read_targets(work)}
     if re.fullmatch(commit, identity):
+        if recorded:
+            raise ValueError("expected a full target commit map")
         return
     from swfactory.panel import parse_target_commits
     targets = parse_target_commits(identity)
+    if not recorded and cfg.layout == "beside":
+        recorded = {"."}  # the root-only product before any explicit target is recorded
+    if set(targets) != recorded:
+        raise ValueError("target commit map differs from the recorded targets")
     if len(targets) != len(identity.split(",")) or not all(re.fullmatch(commit, sha) for sha in targets.values()):
         raise ValueError("expected unique targets and full commit IDs")
 
@@ -184,7 +198,7 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
     """
     if cfg.orchestration is None or number < 1 or not roles or not identity:
         raise ValueError("an opted-in project, round, roles and artifact identity are required")
-    _validate_identity(artifact, identity, revision)
+    _validate_identity(work, cfg, artifact, identity, revision)
     directory = artifact_dir(work, artifact)
     previous = latest(work, artifact)
     if number != (previous["round"] + 1 if previous else 1):
@@ -195,11 +209,17 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
     row = dict(version=1, item=work.name, artifact=artifact, round=number, identity=identity,
                revision=revision, fresh=fresh, author=author, policy=policy, roster=roster)
     if decision:
-        if any(read_round(work, artifact, n).get("change", {}).get("id") == decision for n in range(1, number)):
+        earlier = [read_round(work, artifact, n) for n in range(1, number)]
+        if any(old.get(field, {}).get("id") == decision for old in earlier
+               for field in ("attribution", "change", "decision")):
             raise ValueError("decision already used for this artifact")
         approval = _decision(work, cfg, decision)
-        row["change"] = dict(approval, effective_round=number,
-                             old=previous["roster"] if previous else {}, new=roster)
+        if not previous:
+            row["attribution"] = approval
+        elif previous["policy"] != policy or previous["roster"] != roster:
+            row["change"] = dict(approval, effective_round=number, old=previous["roster"], new=roster)
+        else:
+            row["decision"] = approval
     row["digest"] = digest(row)
     directory.mkdir(parents=True, exist_ok=True)
     stream = tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False)
@@ -245,4 +265,3 @@ def preview(cfg, rules, host: str, author: str, track: str, number: int) -> dict
     return dict(host=host, author=author, track=track, round=number, verification=mode,
                 lead=policy["roles"]["author"]["resolved"], roles=assignments,
                 ready=mode != "required", proof=False)
-

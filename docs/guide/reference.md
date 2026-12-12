@@ -122,7 +122,7 @@ Each `sw-factory role run tester` command gives the tester and its child process
 ## Team profiles
 
 Leave out `orchestration` to keep the original workflow. Even an empty mapping opts in.
-Profiles support preview, resolution and lead sessions. Dispatch and managed changes to existing items remain blocked while the worker checks are in development.
+With ownership enabled the lead can grant one assignment to a worker. Dispatch requires a frozen round. Panel approval and gate checks remain unavailable until roster checks are active.
 The optional boolean `ownership` defaults to false. The optional `verification` mode
 accepts `off` (default), `report` or `required`. The optional `failure_review` names
 a read-only role and has no default. Only ownership is active in this step. Required verification blocks acquisition until direct evidence is available.

@@ -63,7 +63,7 @@ from swfactory.reference import NONE, ReferenceError, none_section, reference_ma
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
 from swfactory import session_cli
-from swfactory.sessions import Refused
+from swfactory.sessions import Refused, Session
 from swfactory.setup import SetupAnswers, SetupError, setup_project
 from swfactory.targets import (
     check_target,
@@ -226,7 +226,7 @@ def _cmd_role_resolve(args: argparse.Namespace) -> int:
 
 def _cmd_role_run(args: argparse.Namespace) -> int:
     try:
-        r = _resolve_request(args)
+        r = getattr(args, 'saved_role', None) or _resolve_request(args)
         inv = plan_invocation(r, args.host, args.out, args.schema)
         if inv.kind == "main":
             print(f"run role {r.role} in the main session")
@@ -248,7 +248,8 @@ def _cmd_role_run(args: argparse.Namespace) -> int:
     except ConfigError as err:
         return _print_problems(err.problems)
     if result.ok:
-        print(f"wrote {result.out_path}")
+        if not hasattr(args, "saved_role"):
+            print(f"wrote {result.out_path}")
         return 0
     print(f"role run failed: {r.role} ({r.model}): {result.stderr_tail}", file=sys.stderr)
     if result.suggest_fallback and not args.fallback:
@@ -561,7 +562,8 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
             report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
-        path = write_gate_report(item.path, report)
+        with args.gate_job.publish() if hasattr(args, "gate_job") else contextlib.nullcontext():
+            path = write_gate_report(item.path, report)
     except ConfigError as err:
         return _print_problems(err.problems)
     except (ValueError, OSError, GitError) as err:
@@ -863,6 +865,8 @@ def build_parser() -> argparse.ArgumentParser:
             help="a project folder or sw-factory.yaml whose role overrides are applied",
         )
     run.add_argument("--prompt", required=True, type=Path, metavar="FILE", help="the prompt, sent on stdin")
+    run.add_argument("--round", type=int)
+    run.add_argument("--reviewer", default="primary")
     run.add_argument("--out", required=True, type=Path, metavar="FILE", help="where the reviewer's text is written")
     run.add_argument("--schema", type=Path, metavar="FILE", help="a JSON schema for the reply (Codex only)")
     resolve.set_defaults(handler=_cmd_role_resolve)
@@ -1249,8 +1253,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _dispatch(args, handler):
+    if handler == _cmd_prompt_render:
+        session_cli.observer_output(args)
     if (handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
-                    _cmd_panel_combine, _cmd_gate) or (handler == _cmd_target_check and args.fix)):
+                    _cmd_role_run, _cmd_panel_combine, _cmd_gate) or (handler == _cmd_target_check and args.fix)):
         project = args.work_dir if handler == _cmd_panel_combine else args.project
         try:
             paths = project_from_option(project)
@@ -1259,8 +1265,30 @@ def _dispatch(args, handler):
         from swfactory.config import _read_yaml
         raw = _read_yaml(paths.records / PROJECT_CONFIG)
         if isinstance(raw, dict) and "orchestration" in raw:
-            load_project_config(paths.records / PROJECT_CONFIG)
-            raise ValueError("lead sessions are available, item writes need dispatch guards")
+            cfg = load_project_config(paths.records / PROJECT_CONFIG)
+            if not cfg.orchestration["ownership"]:
+                raise ValueError("orchestration is preview-only until assignment dispatch is available")
+            if handler == _cmd_panel_combine:
+                name = args.work_dir.resolve().name
+            elif handler == _cmd_role_run:
+                if not args.item:
+                    raise ValueError("supply --item for dispatch")
+                name = args.item
+            else:
+                name = args.id
+            item = find_work_item(paths.records, name)
+            if handler == _cmd_panel_combine and args.work_dir.resolve() != item.path.resolve():
+                raise Refused("expected the item folder")
+            session = Session(paths.records, item.id)
+            if cfg.orchestration["verification"] == "required":
+                raise Refused("cannot verify this lead directly")
+            if handler == _cmd_role_run:
+                return session_cli.role_run(args, paths, item, session, handler)
+            if handler in (_cmd_gate, _cmd_panel_combine, _cmd_approve):
+                with session.mutation():
+                    raise Refused("full roster checks are pending")
+            with session.mutation():
+                return handler(args)
     return handler(args)
 
 

@@ -13,6 +13,22 @@ A project in the beside layout keeps its records in a git repo of their own and 
 
 Uses skills: tdd, diagnosing-bugs, verification-before-completion
 
+## Jobs and workers on either host
+
+With ownership enabled, follow orchestrate's lead acquisition procedure before work.
+Use `sw-factory session check ID` before each edit, dispatch and commit and require the
+lead role. Register an independent worker only for an existing frozen assignment using
+`sw-factory session register ID --worker SESSION --assignment KEY`. A key such as
+`T2:r1:lens-correctness:primary` names one reviewer and one round. Use the worker's
+actual session and its returned worker run as SW_FACTORY_SESSION and SW_FACTORY_RUN
+only in that worker. It may check and run its exact assignment at the designated path.
+After it finishes use `sw-factory session unregister ID --worker SESSION` as lead.
+
+The factory tracks command jobs itself. For a native reviewer that returns its answer
+to the lead, run `sw-factory session begin ID --assignment KEY` before dispatch and
+`sw-factory session end ID --assignment KEY` after completion. Do not release the
+item while workers or jobs remain. Use the external staging folder for temporary outputs.
+
 ## Names used below
 
 Names such as `<ID>`, `<work>`, `<branch>`, `<vendor>`, `<factory>` and `<staging>` mean what the table at the top of the orchestrate skill (`../orchestrate/SKILL.md`) says. Also:
