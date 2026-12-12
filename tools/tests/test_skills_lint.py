@@ -304,5 +304,5 @@ def test_failure_review_example_loads_and_documented_commands_parse(tmp_path):
                     assert args.author in ("openai", "claude")
                 if args.kind == "full":
                     assert args.assignment_task and args.task.startswith("gate")
-    assert actions == {"request", "run", "record", "pending"}
+    assert actions == {"capture", "request", "run", "record", "pending"}
     assert kinds == {"quick", "acceptance", "full"}

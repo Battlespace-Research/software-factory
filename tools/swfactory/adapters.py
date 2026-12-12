@@ -227,6 +227,14 @@ def plan_invocation(r: ResolvedRole, host: Vendor, out_path: Path, schema_path: 
     return Invocation("subagent", None, _agent_for(r.role), _model_alias(r.model), r.effort, sandbox)
 
 
+def plan_command(r: ResolvedRole, out_path: Path, schema_path: Path | None = None) -> Invocation:
+    """Plan an independent CLI process on either host, retaining the role's access restrictions."""
+    inv = plan_invocation(r, "openai", out_path, schema_path)
+    if inv.kind != "command":
+        raise ValueError("the role requires an independent command")
+    return inv
+
+
 # --------------------------------------------------------------------------- running
 
 @dataclass

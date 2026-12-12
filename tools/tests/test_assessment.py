@@ -1,5 +1,6 @@
 """Assessment uses recorded inputs and an independent command. No live provider in tests."""
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,19 +64,41 @@ def case(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(assessment_cli, "run_invocation", invoke)
     monkeypatch.setattr(assessment_cli, "tested_commits", lambda *_: c.commits.copy())
 
-    def command(action, *more, expected=0):
+    c.changes = {".": "clean"}
+    monkeypatch.setattr(assessment_cli, "tested_changes", lambda *_: c.changes.copy(), raising=False)
+
+    def command(action, *more, expected=0, failed=("test_a", "test_b"), seed=True, reason=None):
         args = ["assessment", action, "FEA-1", "--project", str(root)]
         if action != "pending":
             args += ["--task", c.task, "--kind", c.kind, "--attempt", str(c.attempt)]
         if action == "request":
-            args += ["--result", ref, "--exit-code", "1", "--failed", "test_a", "--failed", "test_b",
-                     "--implementer-session", "writer", "--assignment-task", "T1"]
-        if action == "record":
-            args += ["--input", str(c.proposal)]
-        code = cli.main(args + list(more))
+            values = {"--result": ref, "--exit-code": "1", "--implementer-session": "writer"}
+            if c.kind == "full":
+                values["--assignment-task"] = "T1"
+            values.update(zip(more[::2], more[1::2]))
+            for k, v in values.items():
+                args.extend([k, v])
+            for test in failed:
+                args.extend(["--failed", test])
+            if seed:
+                # Seed the capture receipt for unit cases. Process tests use the actual capture command.
+                item = SimpleNamespace(path=work, id="FEA-1", track="feature")
+                stem = assessments.key(item.track, c.task, c.kind, c.attempt)
+                location = assessments.capture_path(work, stem)
+                if not location.exists():
+                    captured = values["--result"] if values["--result"].endswith(".log") else ref
+                    assessments.save_capture(root, item, stem, captured, 1, ["test_a", "test_b"],
+                                             c.commits.copy(), c.changes.copy())
+        else:
+            if action == "record":
+                args += ["--input", str(c.proposal)]
+            args.extend(more)
+        code = cli.main(args)
         output = capsys.readouterr()
         assert code == expected, output.err
-        if code == 0:
+        if reason:
+            assert reason in output.err
+        if code == 0 or action == "capture" and output.out:
             value = json.loads(output.out)
             if action == "run":
                 c.proposal = Path(value["input"])
@@ -152,6 +175,7 @@ def test_invalid_assessment_pending(case, problem):
 def test_late_assessment(case, field, monkeypatch):
     case.command("request")
     case.command("run")
+    original = case.proposal.read_bytes()
     if field == "session":
         monkeypatch.setenv("SW_FACTORY_SESSION", "not-the-lead")
     elif field == "run":
@@ -172,11 +196,20 @@ def test_late_assessment(case, field, monkeypatch):
         new = case.proposal.with_name("moved.json")
         new.write_bytes(case.proposal.read_bytes())
         case.proposal = new
+    elif field == "reviewer":
+        receipt = case.work / "reviews/T1-quick-1-dispatch.json"
+        receipt.write_text(json.dumps({**assessments.read(receipt), "session": "swapped"}))
     else:
-        proposal = json.loads(case.proposal.read_bytes())
-        proposal[field] = "changed"
-        case.proposal.write_text(json.dumps(proposal), encoding="utf-8")
-    case.command("record", expected=1)
+        source = assessments.capture_path(case.work, "T1-quick-1")
+        captured = assessments.read(source)
+        assert field in captured
+        captured[field] = ["test_a"] if field == "failed" else "different"
+        captured.pop("digest")
+        captured["digest"] = assessments.digest(captured)
+        source.write_text(json.dumps(captured))
+    reason = "capture" if field in {"item", "kind", "task", "attempt", "failed"} else None
+    case.command("record", expected=1, reason=reason)
+    assert case.proposal.read_bytes() == original
     assert case.command("pending")["pending"]
 
 
@@ -189,8 +222,14 @@ def test_late_during_dispatch(case):
 
 def test_wrong_vendor_never_dispatched(case):
     case.config.write_text(case.config.read_text().replace("lens-correctness", "lens-spec"), encoding="utf-8")
-    case.command("request")
-    case.command("run", expected=1)
+    case.command("request", expected=1, reason="independent read-only reviewer")
+    assert not hasattr(case, "invoked") and not list(case.work.rglob("*-failure.json"))
+    assert case.command("pending")["pending"] == ["T1-quick-1"]
+    case.task = "T2"
+    case.command("request", "--author", "openai", expected=1, reason="independent read-only reviewer")
+    assert not (case.work / "assignments/T2/implementation.json").exists()
+    case.config.write_text(case.config.read_text().replace("lens-spec", "lens-correctness"))
+    case.command("request", "--author", "openai")
 
 
 def test_milestone_and_invalid_task_names():
@@ -207,6 +246,7 @@ def test_new_attempt_supersedes_old(case):
     case.command("run")
     case.attempt = 2
     case.command("request")
+    assert case.command("pending")["pending"] == ["T1-quick-2"]
     case.attempt = 1
     case.command("record", expected=1)
 
@@ -251,6 +291,7 @@ def test_rejected_execution_cannot_reuse_a_session(case):
 def test_beside_checks_every_target(case, monkeypatch):
     case.config.write_text(case.config.read_text() + "\nlayout: beside\n", encoding="utf-8")
     case.commits = {"app": SHA, "api": "b" * 40}
+    case.changes = {"app": "clean", "api": "clean"}
     case.command("request")
     case.command("run")
     case.commits["api"] = "c" * 40
@@ -347,11 +388,13 @@ def test_milestone_failure_uses_its_own_implementing_task(case):
                            exit_code=1, implementer_session="writer", failed=["test_a", "test_b"],
                            result=case.log.relative_to(case.root).as_posix(), baseline=None, base_commit=None)
     item = SimpleNamespace(track="epic", id="EPIC-1", path=case.work)
-    row = dict(author="openai", artifact=args.assignment_task, digest="abc", round=1)
+    row = freeze(case.work, load_project_config(case.config), "M2-T1", 1, "openai", "openai", SHA, ["lens-spec"])
+    assessments.save_capture(case.root, item, "gate-m2-full-1", args.result, 1, args.failed, case.commits, case.changes)
     with pytest.raises(sessions.Refused, match="milestone"):
-        assessments.note_failure(case.root, item, args, row, case.commits, "lens-correctness")
-    row["artifact"] = args.assignment_task = "M2-T1"
-    failure = assessments.note_failure(case.root, item, args, row, case.commits, "lens-correctness")
+        assessments.note_failure(case.root, item, args, dict(row, artifact="M1-T1"),
+                                 case.commits, case.changes, "lens-correctness")
+    args.assignment_task = "M2-T1"
+    failure = assessments.note_failure(case.root, item, args, row, case.commits, case.changes, "lens-correctness")
     assert failure.name == "gate-m2-full-1-failure.json"
 
 
@@ -407,7 +450,7 @@ def test_first_quick_respects_old_ambiguous_attribution(case):
     args = ["--assignment-task", "T2", "--author", "openai"]
     case.command("request", *args, expected=1)
     case.config.write_text(case.config.read_text() + "approvers: [owner]\n")
-    (case.work / "decisions.md").write_text("| D1 | today | owner: openai responsible | prior work | |")
+    (case.work / "decisions.md").write_text("| D1 | today | owner: author T2 openai | prior work | |")
     case.command("request", *args, "--decision", "D1")
     case.command("run")
     case.command("record")
@@ -416,7 +459,7 @@ def test_first_quick_respects_old_ambiguous_attribution(case):
 
 def test_existing_implementation_rejects_new_author(case):
     case.command("request", "--author", "claude", expected=1)
-    assert not case.command("pending")["pending"]
+    assert case.command("pending")["pending"] == ["T1-quick-1"]
 
 
 def test_in_repo_failure_tracks_each_recorded_target(tmp_path, monkeypatch):
@@ -426,3 +469,129 @@ def test_in_repo_failure_tracks_each_recorded_target(tmp_path, monkeypatch):
     monkeypatch.setattr(assessment_cli, "run_git", lambda *_: "c" * 40)
     assert assessment_cli.tested_commits(paths, object()) == commits
 
+
+
+
+def capture(case, body, expected=1):
+    rel = (case.work / "reviews/test-run.log").relative_to(case.root).as_posix()
+    return rel, case.command("capture", "--result", rel, "--check", sys.executable, "-c", body, expected=expected)
+
+
+def test_captured_attempt_is_authoritative(case):
+    rel, evidence = capture(case, "print('FAILED test_a'); print('FAIL: test_b reason'); quit(1)")
+    assert evidence["failed"] == ["test_a", "test_b"] and evidence["commits"] == case.commits
+    case.command("request", "--result", rel, failed=("test_a",), seed=False, expected=1)
+    case.command("request", "--result", rel, "--exit-code", "2", seed=False, expected=1)
+    case.commits["."] = "b" * 40
+    case.command("request", "--result", rel, seed=False, expected=1)
+    case.commits["."] = SHA
+    case.command("request", "--result", rel, seed=False)
+
+
+def test_runner_supplied_inventory_for_arbitrary_logs(case):
+    body = """import os, json
+from pathlib import Path
+print('test_a and test_b unavailable')
+Path(os.environ['SW_FACTORY_FAILURES_FILE']).write_text(json.dumps(['test_a','test_b']))
+raise SystemExit(7)
+"""
+    rel, evidence = capture(case, body, 7)
+    assert evidence["exit_code"] == 7
+    case.command("request", "--result", rel, "--exit-code", "7", seed=False)
+
+
+def test_uncaptured_log_is_refused(case):
+    case.command("request", seed=False, expected=1, reason="capture")
+
+
+def test_uncommitted_changes_make_an_assessment_stale(case):
+    case.changes["."] = "uncommitted"
+    case.command("request")
+    case.command("run")
+    case.changes["."] = "different"
+    case.command("record", expected=1)
+
+
+def test_unrelated_profile_edit_does_not_replace_the_saved_reviewer(case):
+    case.command("request")
+    case.config.write_text(case.config.read_text() + "  profiles:\n    codex:\n      lead: {model: other, effort: high}\n")
+    case.command("run")
+    case.command("record")
+
+
+@pytest.mark.parametrize("text", ["PASSED test_a\nPASSED test_b\ncommit {sha}", "FAILED test_a\nmentioned {sha}"])
+def test_nonmatching_base_result(case, text):
+    sha = "b" * 40
+    base = case.work / "reviews/base.log"
+    base.write_text(text.format(sha=sha))
+    case.command("request", "--baseline", base.relative_to(case.root).as_posix(), "--base-commit", sha, expected=1)
+
+
+@pytest.mark.parametrize("option", ["--result", "--baseline"])
+@pytest.mark.parametrize("path", ["../outside", "/absolute", "C:x"])
+def test_refuse_escaping_sources(case, option, path):
+    extras = ["--base-commit", "b" * 40] if option == "--baseline" else []
+    case.command("request", option, path, *extras, expected=1)
+
+
+def test_wide_character_logs(case):
+    case.log.write_text("FAILED test_a\nFAILED test_b\n", encoding="utf-16")
+    case.command("request")
+    case.command("run")
+    case.command("record")
+
+
+def test_retry_after_stale_dispatch_closes_evidence(case):
+    case.command("request")
+    case.during = lambda: case.changes.update({".": "changed"})
+    case.command("run", expected=1)
+    assert assessments.read(next(case.work.rglob("attempt-1.json")))["status"] == "failed"
+    del case.during
+    case.changes["."] = "clean"
+    case.command("run")
+    case.command("record")
+
+
+def test_earlier_quick_log_alone_does_not_imply_prior_reviews(case):
+    case.task, case.attempt = "T2", 2
+    (case.work / "reviews/T2-quick-1.log").write_text("failed")
+    case.command("request", "--author", "openai")
+
+
+
+def test_execution_session_must_match_the_answer(case):
+    case.command("request")
+    case.command("run")
+    path = next(case.work.rglob("attempt-1.json"))
+    attempt = assessments.read(path)
+    attempt["finish_observation"]["session"] = "different"
+    attempt.pop("digest")
+    attempt["digest"] = assessments.digest(attempt)
+    path.write_text(json.dumps(attempt))
+    case.command("record", expected=1, reason="lacks evidence")
+
+
+def test_only_failed_base_ids_are_eligible(case):
+    sha = "b" * 40
+    base = case.work / "reviews/base.log"
+    base.write_text("FAILED test_a\nPASSED test_b\nBase commit " + sha)
+    rel = base.relative_to(case.root).as_posix()
+    case.command("request", "--baseline", rel, "--base-commit", sha)
+    for entry in case.entries:
+        entry["evidence"][1]["path"] = rel
+    case.command("run", expected=1)
+    assert case.command("pending")["pending"] == ["T1-quick-1"]
+
+
+def test_dirty_state_observes_content_of_tracked_and_new_files(tmp_path, monkeypatch):
+    paths = SimpleNamespace(root=tmp_path, records=tmp_path)
+    changes = {"diff": "edit one", "--no-optional-locks": " M file", "ls-files": "new.txt\0"}
+    monkeypatch.setattr(assessment_cli, "run_git", lambda path, *args: changes[args[0]])
+    added = tmp_path / "new.txt"
+    added.write_text("first")
+    one = assessment_cli.tested_changes(paths, {".": SHA})
+    added.write_text("second")
+    two = assessment_cli.tested_changes(paths, {".": SHA})
+    changes["diff"] = "edit two"
+    three = assessment_cli.tested_changes(paths, {".": SHA})
+    assert one != two and two != three

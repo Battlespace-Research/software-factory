@@ -11,7 +11,8 @@ import re
 import uuid
 from pathlib import Path
 
-from swfactory.assignments import artifact_dir, digest, read_round
+from swfactory.assessment_identity import parse, path_for, read, require, reviewer_binding, reviewer_id
+from swfactory.assignments import digest, read_round, save_implementation
 from swfactory.sessions import Refused
 
 CLASSES = ("regression", "unrelated", "environment", "inconclusive")
@@ -27,30 +28,6 @@ def key(track, task, kind, attempt):
     if not valid or type(attempt) is not int or attempt < 1:
         raise ValueError("expected a task for quick/acceptance or gate or Epic gate-mN for full, and attempt >= 1")
     return f"{task}-{kind}-{attempt}"
-
-
-def require(condition, reason):
-    if not condition:
-        raise Refused(reason)
-
-
-def _unique(pairs):
-    require(len(pairs) == len(dict(pairs)), "duplicate JSON field")
-    return dict(pairs)
-
-
-def parse(data):
-    try:
-        obj = json.loads(data, object_pairs_hook=_unique)
-    except (ValueError, RecursionError) as err:
-        raise Refused("invalid assessment JSON") from err
-    require(isinstance(obj, dict), "expected a JSON object")
-    return obj
-
-
-def read(path):
-    require(path.is_file(), f"missing {path.name}")
-    return parse(path.read_bytes())
 
 
 def encode(obj):
@@ -73,12 +50,6 @@ def write(path, obj, *, replace=False):
         tmp.unlink(missing_ok=True)
 
 
-def path_for(work, stem, suffix):
-    path = work.resolve() / "reviews" / f"{stem}-{suffix}.json"
-    require(path.resolve() == path and path.parent == work.resolve() / "reviews", "invalid assessment output")
-    return path
-
-
 def evidence_file(records, raw):
     require(isinstance(raw, str) and raw and ":" not in raw and "\\" not in raw
             and not Path(raw).is_absolute() and ".." not in Path(raw).parts, "expected a records-relative file")
@@ -98,7 +69,67 @@ def _includes(text, test):
     return re.search(rf"(?<![\w.-]){re.escape(test)}(?![\w.-])", text) is not None
 
 
-def note_failure(records, item, args, row, commits, role):
+def decode(data):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    return data.decode("utf-8-sig", errors="replace")
+
+
+def failure_ids(data):
+    """Read failed test and stage markers. Other runners can emit an explicit inventory."""
+    ids = {}
+    for raw in decode(data).splitlines():
+        line = raw.strip()
+        match = (re.match(r"^(?:FAILED|FAIL|ERROR):?\s+([^\s(]\S*)", line, re.I)
+                 or re.fullmatch(r"(\S+)\s+failed", line, re.I))
+        if match:
+            ids[match[1]] = None
+    return list(ids)
+
+
+def capture_path(work, stem):
+    root = work.resolve() / "checks"
+    path = root / f"{stem}.json"
+    require(path.parent == root and path.resolve() == path, "invalid capture location")
+    return path
+
+
+def save_capture(records, item, stem, result, exit_code, failed, commits, changes):
+    """Write once, at completion of the authorized check or tester invocation."""
+    task, kind, attempt = stem.rsplit("-", 2)
+    require(key(item.track, task, kind, int(attempt)) == stem, "invalid attempt")
+    raw = evidence_file(records, result)
+    require(raw.is_relative_to(item.path.resolve()), "check output must belong to this item")
+    data = raw.read_bytes()
+    require(type(exit_code) is int and isinstance(failed, list) and
+            all(isinstance(name, str) and name.strip() for name in failed)
+            and len(failed) == len(set(failed)), "invalid failure inventory")
+    if exit_code:
+        require(failed and set(failure_ids(data)) <= set(failed),
+                "missing failures, emit a complete JSON array in SW_FACTORY_FAILURES_FILE")
+    require(commits and commits.keys() == changes.keys(), "incomplete tested revision map")
+    record = dict(item=item.id, task=task, kind=kind, attempt=int(attempt), exit_code=exit_code,
+                  result=dict(path=result, sha256=hashlib.sha256(data).hexdigest()),
+                  failed=failed, commits=commits, changes=changes)
+    record["digest"] = digest(record)
+    write(capture_path(item.path, stem), record)
+    return record
+
+
+def check_capture(work, stem, failure):
+    path = capture_path(work, stem)
+    require(path.is_file(), "missing capture for this failed check")
+    record = read(path)
+    checksum = record.pop("digest", None)
+    require(checksum == digest(record) and checksum == failure.get("capture", checksum)
+            and all(record.get(k) == failure[k] for k in
+                    ("item", "task", "kind", "attempt", "exit_code", "result", "commits", "changes"))
+            and sorted(record.get("failed", [])) == sorted(failure["failed"]),
+            "capture does not match this attempt, failures, log or tested revisions")
+    return checksum
+
+
+def note_failure(records, item, args, row, commits, changes, role):
     stem = key(item.track, args.task, args.kind, args.attempt)
     actual = args.assignment_task or args.task
     require(re.fullmatch(TASK, actual) and actual == row["artifact"], "missing saved implementing task")
@@ -113,64 +144,50 @@ def note_failure(records, item, args, row, commits, role):
     require(raw.is_relative_to(item.path.resolve()) and not raw.name.lower().endswith(
                 ("-assessment.json", "-proposal.json", "-failure.json", "-dispatch.json")),
             "save the failed output in this work item")
-    text = raw.read_text(encoding="utf-8")
-    require(all(_includes(text, test) for test in args.failed), "failed test or stage missing from result")
+    reviewer_binding(row, role)
     baseline = None
     if args.baseline or args.base_commit:
         require(args.baseline and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.base_commit or ""),
                 "a saved baseline needs its result and full base commit")
         base = evidence_file(records, args.baseline)
+        data = base.read_bytes()
+        headers = re.findall(r"(?im)^(?:base[ \t]+)?commit[: \t]+([0-9a-f]{40}(?:[0-9a-f]{24})?)[ \t]*$",
+                             decode(data).replace("\r\n", "\n"))
         require(base != raw and not base.name.lower().endswith(("-proposal.json", "-dispatch.json"))
-                and args.base_commit not in commits.values()
-                and _includes(base.read_text(encoding="utf-8"), args.base_commit), "wrong baseline commit")
+                and args.base_commit not in commits.values() and headers == [args.base_commit],
+                "baseline must identify a single base commit")
+        require(set(failure_ids(data)).intersection(args.failed), "baseline has no matching failed ID")
         baseline = dict(source(records, args.baseline), commit=args.base_commit)
     elif (records / EXPECTED).exists():
         baseline = source(records, EXPECTED)
     failure = dict(role=role, item=item.id, task=args.task, kind=args.kind, attempt=args.attempt,
                    author=row["author"], implementer_session=args.implementer_session, assignment=row["digest"],
-                   artifact=actual, round=row["round"], commits=commits, exit_code=args.exit_code, failed=args.failed,
+                   artifact=actual, round=row["round"], commits=commits, changes=changes,
+                   exit_code=args.exit_code, failed=args.failed,
                    result=source(records, args.result), baseline=baseline)
     path = path_for(item.path, stem, "failure")
+    failure["capture"] = check_capture(item.path, stem, failure)
     failure["digest"] = digest(failure)
     if row["round"] == 0:
-        saved = artifact_dir(item.path, actual) / "implementation.json"
-        if not saved.exists():
-            write(saved, row)
-        require(read_round(item.path, actual, 0) == row, "implementation assignment changed")
+        save_implementation(item.path, row)
     write(path, failure)
     return path
 
 
-def check_failure(records, item, args, commits):
+def check_failure(records, item, args, commits, changes):
     stem = key(item.track, args.task, args.kind, args.attempt)
     failure = read(path_for(item.path, stem, "failure"))
     require(failure.pop("digest", None) == digest(failure), "failure record changed")
     require((failure["item"], failure["task"], failure["kind"], failure["attempt"], failure["commits"])
             == (item.id, args.task, args.kind, args.attempt, commits), "stale failure or tested revisions")
+    require(failure.get("changes") == changes, "tested working tree changed")
+    check_capture(item.path, stem, failure)
     require(not path_for(item.path, stem, "assessment").exists(), "already assessed")
-    newer = (item.path / "reviews").glob(f"{args.task}-{args.kind}-*-failure.json")
-    require(not any(int(p.stem.rsplit("-", 2)[1]) > args.attempt for p in newer), "superseded failed attempt")
+    require(stem in _current_failures(item.path), "superseded failed attempt")
     for file in (failure["result"], failure["baseline"]):
         if file:
             require(source(records, file["path"])["sha256"] == file["sha256"], "result or baseline changed")
     return failure
-
-
-def evidence_member(row, role, reviewer, output):
-    """Bind an independent assessment to its own attempt without replacing a panel vote."""
-    path = Path(output).resolve()
-    stem = path.name.removesuffix("-proposal.json")
-    work = path.parent.parent
-    require(path.name.endswith("-proposal.json") and path == path_for(work, stem, "proposal")
-            and work.name == row["item"], "wrong assessment destination")
-    failure = read(path_for(work, stem, "failure"))
-    require(failure.pop("digest", None) == digest(failure) and failure["assignment"] == row["digest"]
-            and failure["role"] == role and failure["artifact"] == row["artifact"]
-            and reviewer == "assessment-" + digest(failure)[:20], "wrong failure assignment")
-    binding = row["policy"]["roles"][role]["resolved"]
-    require(binding["vendor"] != row["author"] and binding["access"] == "read-only"
-            and binding["run_as"] != "main", "assessment needs independent read-only reviewer")
-    return dict(id=reviewer, provider=binding["vendor"], model=binding["model"], effort=binding["effort"])
 
 
 def _reference(records, failure, ref, test):
@@ -178,7 +195,7 @@ def _reference(records, failure, ref, test):
             "cite a file and either a test ID or a line range")
     allowed = [f["path"] for f in (failure["result"], failure["baseline"]) if f]
     require(ref["path"] in allowed, "evidence must be this attempt or a matching baseline")
-    text = evidence_file(records, ref["path"]).read_text(encoding="utf-8")
+    text = decode(evidence_file(records, ref["path"]).read_bytes())
     if "lines" in ref:
         span = ref["lines"]
         lines = text.splitlines()
@@ -187,7 +204,11 @@ def _reference(records, failure, ref, test):
         text = "\n".join(lines[span[0] - 1:span[1]])
     else:
         require(ref["test_id"] == test, "wrong test reference")
+    if ref["path"] == failure["result"]["path"] and "test_id" in ref:
+        return  # The runner's captured inventory covers nonstandard output too.
     require(_includes(text, test), "cited evidence does not identify this failure")
+    if failure["baseline"] and ref["path"] == failure["baseline"]["path"] and "commit" in failure["baseline"]:
+        require(test in failure_ids(text.encode()), "cited baseline must show this exact failed ID")
 
 
 def validate(records, failure, entries):
@@ -207,35 +228,63 @@ def validate(records, failure, entries):
     require(seen == set(failure["failed"]), "assessment does not cover every failure")
 
 
-def _complete(work, records, stem):
-    """Recheck historical evidence against the round that requested it, even after new work."""
+def validated_answer(work, records, stem, failure, row):
+    """Use one definition of receipt, evidence and identity for recording and later inspection."""
     from swfactory.evidence import accepted
 
-    failure = read(path_for(work, stem, "failure"))
-    if failure.pop("digest", None) != digest(failure):
-        return False
-    assessment = read(path_for(work, stem, "assessment"))
+    check_capture(work, stem, failure)
     receipt = read(path_for(work, stem, "dispatch"))
     proposal = path_for(work, stem, "proposal")
-    if (receipt.get("status") != "ready" or receipt["proposal"] != digest(assessment)
-            or read(proposal) != assessment or receipt["token"] != assessment["token"]
-            or receipt["session"] != assessment["reviewer"]["session"]
-            or any(assessment.get(k) != v for k, v in failure.items())):
+    answer = read(proposal)
+    role = failure["role"]
+    reviewer = reviewer_binding(row, role)
+    session = receipt.get("session")
+    require(row["digest"] == failure["assignment"] and failure["author"] == row["author"]
+            and receipt.get("status") == "ready" and receipt.get("proposal") == digest(answer)
+            and receipt.get("token") and receipt.get("token") == answer.get("token")
+            and session and session != failure["implementer_session"]
+            and answer.get("reviewer") == dict(role=role, vendor=reviewer["vendor"], session=session)
+            and all(answer.get(k) == v for k, v in failure.items()), "invalid assessment receipt or reviewer")
+    claim = read(path_for(work, digest(dict(session=session)), "reviewer-session"))
+    require(claim == dict(assignment=row["digest"], token=answer["token"]), "stale assessment session")
+    require(accepted(work, row, role, reviewer_id(failure), answer["token"], proposal, reviewer_session=session),
+            "assessment lacks evidence")
+    validate(records, failure, answer.get("entries"))
+    return answer
+
+
+def _complete(work, records, stem):
+    failure = read(path_for(work, stem, "failure"))
+    if failure.pop("digest", None) != digest(failure):
         return False
     for saved in (failure["result"], failure["baseline"]):
         if saved and source(records, saved["path"])["sha256"] != saved["sha256"]:
             return False
-    validate(records, failure, assessment["entries"])
     row = read_round(work, failure["artifact"], failure["round"])
-    reviewer = "assessment-" + digest(failure)[:20]
-    return row["digest"] == failure["assignment"] and accepted(
-        work, row, failure["role"], reviewer, receipt["token"], proposal)
+    return read(path_for(work, stem, "assessment")) == validated_answer(work, records, stem, failure, row)
+
+
+def _current_failures(work):
+    """Include captured failures awaiting authorization. Only the newest attempt is actionable."""
+    stems = {p.name.removesuffix("-failure.json") for p in (work / "reviews").glob("*-failure.json")}
+    for path in (work / "checks").glob("*.json"):
+        try:
+            if read(capture_path(work, path.stem)).get("exit_code") == 0:
+                continue
+        except (OSError, Refused, ValueError):
+            pass
+        stems.add(path.stem)
+    newest = {}
+    for stem in stems:
+        prefix, _, attempt = stem.rpartition("-")
+        if attempt.isdecimal():
+            newest[prefix] = max(newest.get(prefix, 0), int(attempt))
+    return sorted(f"{prefix}-{attempt}" for prefix, attempt in newest.items())
 
 
 def pending(work, records):
     items = []
-    for path in sorted((work / "reviews").glob("*-failure.json")):
-        stem = path.name.removesuffix("-failure.json")
+    for stem in _current_failures(work):
         try:
             current = _complete(work, records, stem)
         except (Refused, ValueError, OSError, KeyError, TypeError):

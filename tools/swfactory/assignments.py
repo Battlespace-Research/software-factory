@@ -29,8 +29,43 @@ def artifact_dir(work: Path, artifact: str) -> Path:
     return path
 
 
+def _assignment_path(work: Path, artifact: str, number: int) -> Path:
+    return artifact_dir(work, artifact) / ("implementation.json" if number == 0 else f"r{number}.json")
+
+
+def _create_assignment(work: Path, row: dict) -> Path:
+    path = _assignment_path(work, row["artifact"], row["round"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
+    try:
+        with stream:
+            json.dump(row, stream, sort_keys=True, indent=2)
+        os.link(stream.name, path)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
+    return path
+
+
+def save_implementation(work: Path, row: dict) -> Path:
+    """Repeated requests must identify the same implementation."""
+    if row["round"] != 0 or row["item"] != work.name:
+        raise ValueError("expected this item's implementation assignment")
+    artifact = row["artifact"]
+    path = _assignment_path(work, artifact, 0)
+    if not path.exists():
+        if latest(work, artifact):
+            raise ValueError("review has already started")
+        try:
+            return _create_assignment(work, row)
+        except FileExistsError:
+            pass
+    if read_round(work, artifact, 0) != row:
+        raise ValueError("implementation assignment changed")
+    return path
+
+
 def read_round(work: Path, artifact: str, number: int) -> dict:
-    path = artifact_dir(work, artifact) / ("implementation.json" if number == 0 else f"r{number}.json")
+    path = _assignment_path(work, artifact, number)
     row = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(row, dict) or row.get("version") != 1 or row.get("artifact") != artifact
             or row.get("round") != number or row.get("item") != work.name
@@ -48,7 +83,7 @@ def latest(work: Path, artifact: str) -> dict | None:
 def active_assignment(work: Path, artifact: str) -> dict | None:
     """The latest review or, before round one, a saved implementation with no panel votes."""
     row = latest(work, artifact)
-    if row is None and (artifact_dir(work, artifact) / "implementation.json").exists():
+    if row is None and _assignment_path(work, artifact, 0).exists():
         return read_round(work, artifact, 0)
     return row
 
@@ -102,7 +137,9 @@ def recover_author(work: Path, cfg: ProjectConfig, artifact: str, *,
     role = "author" if docs else "implementer"
     item = work.name.split("-", 2)
     tag = "-".join(item[:2]) + ("" if docs else "/" + artifact)
-    old = any(p != current_log for p in (work / "reviews").glob(f"{artifact}-*"))
+    current = current_log.resolve() if current_log else None
+    old = any(p.resolve() != current and not re.fullmatch(rf"{artifact}-quick-[0-9]+\.log", p.name)
+              for p in (work / "reviews").glob(f"{artifact}-*"))
     repos = {work}
     if not docs and cfg.layout == "beside":
         project = find_project(work)
@@ -114,6 +151,22 @@ def recover_author(work: Path, cfg: ProjectConfig, artifact: str, *,
     for repo in repos:
         if not ref_exists(repo, "HEAD"):
             continue
+        # A saved document is evidence even without a trailer. For code, unrelated
+        # repository history says nothing about this particular item and task.
+        if not old:
+            if docs:
+                # "work new" commits blank templates. A first draft may still be uncommitted.
+                revisions = run_git(repo, "log", "--all", "--format=%s%x1f%(trailers:key=Factory-Work,valueonly)",
+                                    *paths)
+                old = any(line and line != f"{tag}: open work item\x1f{tag}" for line in revisions.splitlines())
+            else:
+                item_id = tag.partition("/")[0]
+                scoped = rf"(^|[^[:alnum:]_-]){item_id}[/:[:space:]]+{artifact}([^[:alnum:]_-]|$)"
+                old = bool(run_git(repo, "log", "--all", "-1", "--format=%H", "--extended-regexp",
+                                   "--grep=" + scoped))
+                if not old and repo == work:
+                    old = bool(run_git(work, "log", "--all", "-1", "--format=%H", "--",
+                                       f"{artifact}.md", f"tasks/{artifact}.md"))
         history = run_git(repo, "log", "--all", "--format=%(trailers:key=Factory-Work,valueonly,separator=%x2C)%x1f"
                           "%(trailers:key=Factory-Role,valueonly,separator=%x2C)%x1f"
                           "%(trailers:key=Factory-Model,valueonly,separator=%x2C)",
@@ -146,12 +199,14 @@ def _attribution(work, cfg, artifact, author, previous, decision, ambiguous=Fals
     author = inferred or author
     if author not in APPS:
         raise ValueError("unknown original author, supply --author")
-    if mixed or ambiguous:
-        if not decision:
-            raise ValueError("record an author decision and supply --author and --decision")
+    if not decision and (mixed or ambiguous):
+        raise ValueError(f"record an author decision '<approver>: author {artifact} {author}' "
+                         "and supply --author and --decision")
+    if decision:
         approved = _decision(work, cfg, decision)
-        if re.findall(r"\b(?:claude|openai)\b", approved["decision"].partition(":")[2]) != [author]:
-            raise ValueError("the decision must name the responsible author vendor")
+        expected = f"{approved['approver']}: author {artifact} {author}"
+        if approved["decision"] != expected:
+            raise ValueError(f"{decision}: expected author decision '{expected}'")
         inferred = author
     return author, inferred
 
@@ -235,6 +290,16 @@ def _validate_identity(work, cfg, artifact, identity, revision):
         raise ValueError("expected unique targets and full commit IDs")
 
 
+def _rules(row):
+    return {"surface": False, "last_task": False, "start": None, **row.get("rules", {})}
+
+
+def change_text(previous: dict, row: dict) -> str:
+    """Bind the owner's words to the original assignment and the proposed replacement."""
+    proposal = dict(previous=previous["digest"], policy=row["policy"], roster=row["roster"], rules=_rules(row))
+    return f"change roster {row['artifact']} r{row['round']} {digest(proposal)}"
+
+
 def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str, author: str | None,
            identity: str, roles: list[str], *, revision: int | None = None, decision: str | None = None,
            ambiguous: bool = False, fresh: bool = False, rules: dict | None = None,
@@ -246,7 +311,6 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
     if cfg.orchestration is None or number < 1 or not roles or not identity:
         raise ValueError("an opted-in project, round, roles and artifact identity are required")
     _validate_identity(work, cfg, artifact, identity, revision)
-    directory = artifact_dir(work, artifact)
     previous = active_assignment(work, artifact)
     if number != (previous["round"] + 1 if previous else 1):
         raise ValueError("expected the next round")
@@ -255,8 +319,13 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
     roster = {role: members(policy, role) for role in roles}
     row = dict(version=1, item=work.name, artifact=artifact, round=number, identity=identity,
                revision=revision, fresh=fresh, author=author, policy=policy, roster=roster)
+    if rules is not None:
+        row["rules"] = rules
+    if previous and previous["round"] and not decision:
+        if previous["roster"] != roster or _rules(previous) != _rules(row):
+            raise ValueError(f"record a decision '<approver>: {change_text(previous, row)}' before changing reviews")
     if decision:
-        first = 0 if (directory / "implementation.json").exists() else 1
+        first = 0 if _assignment_path(work, artifact, 0).exists() else 1
         earlier = [read_round(work, artifact, n) for n in range(first, number)]
         if any(old.get(field, {}).get("id") == decision for old in earlier
                for field in ("attribution", "change", "decision")):
@@ -264,26 +333,19 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
         approval = _decision(work, cfg, decision)
         if not previous:
             row["attribution"] = approval
-        elif previous["policy"] != policy or previous["roster"] != roster:
-            row["change"] = dict(approval, effective_round=number, old=previous["roster"], new=roster)
         else:
-            row["decision"] = approval
-    if rules is not None:
-        row["rules"] = rules
+            expected = f"{approval['approver']}: {change_text(previous, row)}"
+            if approval["decision"] != expected:
+                raise ValueError(f"{decision}: expected roster decision '{expected}'")
+            row["change"] = dict(approval, effective_round=number, old=previous["roster"], new=roster,
+                                 old_rules=_rules(previous), new_rules=_rules(row))
     if all(role.startswith(("lens-", "doc-reviewer-")) for role in roles):
         from swfactory.roster import validate_next
         due, _ = validate_next(work, row)
         if before_save:
             before_save(work, row, due)
     row["digest"] = digest(row)
-    directory.mkdir(parents=True, exist_ok=True)
-    stream = tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False)
-    try:
-        with stream:
-            json.dump(row, stream, sort_keys=True, indent=2)
-        os.link(stream.name, directory / f"r{number}.json")
-    finally:
-        Path(stream.name).unlink(missing_ok=True)
+    _create_assignment(work, row)
     return row
 
 

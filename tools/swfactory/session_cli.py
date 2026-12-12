@@ -6,6 +6,7 @@ import json
 import os
 from contextlib import nullcontext
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
 from swfactory.gitutil import GitError, current_branch, ref_exists, run_git
 from swfactory.locate import find_project
-from swfactory.sessions import HOSTS, Refused, Session
+from swfactory.sessions import HOSTS, Refused, Session, record_lock
 from swfactory.targets import target_folder, target_heads
 from swfactory.workitems import find_work_item
 
@@ -50,6 +51,34 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _root_product(paths):
+    """Compare the product independently of commits to unrelated factory work folders."""
+    root = paths.root.resolve()
+    records = paths.records.resolve()
+    scope = ["--", "."]
+    if root == records:
+        scope.append(":(exclude)sw-factory/work")
+    elif records.is_relative_to(root):
+        scope.append(":(exclude,literal)" + records.relative_to(root).as_posix())
+    revision = run_git(root, "log", "-1", "--format=%H", *scope) if ref_exists(root, "HEAD") else ""
+    changes = run_git(root, "--no-optional-locks", "status", "--porcelain=v2", "--no-renames",
+                      "--untracked-files=all", *scope)
+    # A name and dirty flag alone miss further edits to an already dirty file.
+    files = run_git(root, "ls-files", "--modified", "--others", "--exclude-standard", "-z", *scope)
+    dirty = {}
+    for name in filter(None, files.split("\0")):
+        path = root / name
+        if path.is_symlink():
+            dirty[name] = str(path.readlink())
+        elif path.is_file():
+            with path.open("rb") as stream:
+                dirty[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return dict(root_branch=current_branch(root), root_revision=revision,
+                root_common=run_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+                root_checkout=run_git(root, "rev-parse", "--absolute-git-dir"),
+                root_changes=changes, root_dirty=dirty)
+
+
 def _snapshot(paths, item):
     progress = item.path / "progress.md"
     first = progress.read_text(encoding="utf-8-sig").splitlines() if progress.exists() else []
@@ -64,7 +93,7 @@ def _snapshot(paths, item):
                 targets=targets, target_state=target_state,
                 approvals={p.name: _sha(p) for p in sorted((item.path / "approvals").glob("*.md"))},
                 changes=run_git(item.path, "--no-optional-locks", "status", "--short", "--", "."),
-                pending=next(iter(first), ""))
+                pending=next(iter(first), ""), **({} if targets else _root_product(paths)))
 
 
 def command(args):
@@ -88,13 +117,17 @@ def command(args):
             return {"error": str(exc)}
 
     def resolve(key):
-        return assignment(paths, item, key)
+        binding = assignment(paths, item, key)
+        if args.action == "begin":
+            _native_provider(session_host["host"], binding)
+        return binding
 
     if args.action == "register":
         result = session.register(args.worker, args.assignment, resolve)
     elif args.action == "unregister":
         result = session.unregister(args.worker)
     elif args.action == "begin":
+        session_host = session.check()["owner"]
         result = session.begin(args.assignment, resolve)
     elif args.action == "end":
         result = session.end(args.assignment)
@@ -178,6 +211,18 @@ def _resolved(binding, args):
                         "headless", "read-only", False)
 
 
+def validate_brief(paths, prompt: Path) -> Path:
+    """Require a separate external brief for every opted-in review provider."""
+    path = prompt.resolve()
+    if path.is_relative_to(paths.records.resolve()) or path.is_relative_to(paths.root.resolve()):
+        raise Refused("use an external self-contained review brief")
+    if not path.is_file():
+        raise ValueError(f"cannot read the prompt file {path}")
+    if path.stat().st_nlink != 1:
+        raise Refused("use a separate copy of the review brief")
+    return path
+
+
 def validate_request(args, work, row, due):
     """A malformed request must not save an assignment, invalidate a prior vote or launch a provider."""
     members = [member for member in due.get(args.role, []) if member["id"] == args.reviewer]
@@ -186,19 +231,11 @@ def validate_request(args, work, row, due):
     role = _resolved({"frozen": row, "reviewer": members[0]}, args)
     if role.vendor == "gemini":
         from swfactory.adapters import plan_invocation
-        paths = find_project(work)
-        prompt = args.prompt.resolve()
-        if prompt.is_relative_to(paths.records) or prompt.is_relative_to(paths.root):
-            raise Refused("the optional peer requires an external self-contained brief")
         plan_invocation(role, args.host, args.out, args.schema)
     name = roster.report_path(work, row, args.role, args.reviewer).name
     if args.out.resolve() != _destination(work, name):
         raise Refused("output differs from the assignment")
-    prompt = args.prompt.resolve()
-    if prompt.is_relative_to((work / "reviews").resolve()):
-        raise Refused("use an independent review brief")
-    if not prompt.is_file():
-        raise ValueError(f"cannot read the prompt file {prompt}")
+    args.prompt = validate_brief(find_project(work), args.prompt)
 
 
 def role_run(args, paths, item, session, handler):
@@ -221,15 +258,22 @@ def role_run(args, paths, item, session, handler):
             raise Refused("output differs from the assignment")
         return binding["frozen"]
 
+    def lead_sample():
+        return session.last_lead if session else getattr(args, "lead_evidence", None)
+
     with session.job(key, resolve, worker_ok=True, output=output) if session else nullcontext() as job:
         with job.publish() if job else nullcontext() as actor:
             row = check()
             validate_request(args, item.path, row, roster.due(item.path, row)[0])
+            # A host spawn instruction has no output yet. Native start reserves its own attempt.
+            from swfactory.adapters import plan_invocation
+            if plan_invocation(args.saved_role, args.host, output, args.schema).kind != "command":
+                return handler(args)
             args.capture_evidence = row["policy"]["verification"] == "report"
 
             def reserve(token):
                 ctx = command_context(row, args, output, token, actor)
-                evidence.start(item.path, ctx)
+                evidence.start(item.path, ctx, lead=lead_sample())
 
             token = roster.begin_attempt(item.path, row, args.role, args.reviewer,
                                          reserve=reserve if args.capture_evidence else None)
@@ -245,7 +289,7 @@ def role_run(args, paths, item, session, handler):
                 if args.capture_evidence:
                     ctx = command_context(row, args, output, token, actor)
                     saved = evidence.finish(item.path, ctx, observation=getattr(args, "observation", None),
-                                             output=output_bytes, success=code == 0)
+                                             output=output_bytes, success=code == 0, lead=lead_sample())
                     if not code and not saved["allowed"]:
                         raise Refused("worker evidence does not match the frozen assignment")
                 if code:
@@ -290,13 +334,24 @@ def observer_output(args):
             raise Refused("render observer prompts to an external staging folder")
 
 
+def _observe_lead(cfg, host, session):
+    source = os.getenv("SW_FACTORY_LEAD_METADATA")
+    metadata = None
+    if source and cfg.orchestration["verification"] != "off":
+        metadata = json.loads(Path(source).read_text(encoding="utf-8-sig"))
+    result = evidence.check_lead(cfg, host, session, metadata)
+    if metadata is not None:
+        print(json.dumps({"lead_evidence": result}, sort_keys=True), file=sys.stderr)
+    return result
+
+
 def checked_session(paths, item):
     def check(host, session):
         cfg = load_project_config(paths.records / PROJECT_CONFIG)
         if not (cfg.orchestration or {}).get("ownership"):
             raise Refused("ownership changed during the operation")
         try:
-            return evidence.check_lead(cfg, host, session)
+            return _observe_lead(cfg, host, session)
         except ValueError as err:
             raise Refused(str(err)) from err
 
@@ -311,7 +366,8 @@ def check_unowned(cfg, args):
     if host not in ("codex", "claude", "openai") or not session:
         raise Refused("lead evidence requires SW_FACTORY_HOST (codex, openai or claude) and SW_FACTORY_SESSION")
     try:
-        return evidence.check_lead(cfg, host, session)
+        args.lead_evidence = _observe_lead(cfg, host, session)
+        return args.lead_evidence
     except ValueError as err:
         raise Refused(str(err)) from err
 
@@ -323,43 +379,75 @@ def command_context(row, args, output, token, actor):
                             grant=actor if "assignment" in actor else None, fallback=args.fallback)
 
 
+def _native_provider(host, binding):
+    expected = {"claude": "claude", "codex": "openai", "openai": "openai"}.get(host)
+    if not expected or expected != binding["reviewer"]["provider"]:
+        raise Refused("only a matching host-managed reviewer can submit native output")
+
+
 def native_evidence(args, paths=None, item=None, lead=None):
     if not item:
         raise ValueError("evidence requires an opted-in project")
     binding = assignment(paths, item, args.assignment)
     row = binding["frozen"]
-    if row["policy"]["verification"] != "report":
-        raise Refused("host evidence requires report mode")
+    host = lead["host"] if lead else os.getenv("SW_FACTORY_HOST")
+    _native_provider(host, binding)
+    leader = lead["session"] if lead else os.getenv("SW_FACTORY_SESSION")
+    if not leader or not args.session.strip() or args.session == leader:
+        raise Refused("identify a separate native reviewer session")
+    capture = row["policy"]["verification"] == "report"
+    if row["policy"]["verification"] == "required":
+        raise Refused("native execution cannot establish direct evidence")
+    if not capture and args.metadata:
+        raise ValueError("--metadata requires report mode")
     work, output = item.path, Path(binding["output"])
     role, name = binding["role"], binding["reviewer"]["id"]
     meta = json.loads(args.metadata.read_text(encoding="utf-8-sig")) if args.metadata else None
     evidence.host_observation(args.session, meta)
     run = (lead or {}).get("run")
-    current = roster.open_token(work, row, role, name)
+    observed = lead.get("evidence") if lead else getattr(args, "lead_evidence", None)
 
     def context(token):
         return evidence.context(row, role, name, token, output, session=args.session, run=run)
 
-    if args.phase == "start":
-        if args.failed:
-            raise ValueError("--failed requires --phase finish")
-        if current and evidence.is_open(work, row, role, name, run):
-            raise Refused("a host attempt is already open")
+    # A receipt alone cannot distinguish a native claim from an in-flight command.
+    # Keep the native binding only until completion. Off mode writes no evidence.
+    pending = roster._receipt(work, row, role, name).with_suffix(".native.json")
+    identity = dict(host=host, leader=leader, session=args.session, run=run, assignment=row["digest"])
+    with record_lock(work, pending):
+        current = roster.open_token(work, row, role, name)
+        prior = json.loads(pending.read_bytes()) if pending.is_file() else None
+        if prior is not None and not isinstance(prior, dict):
+            raise ValueError("invalid native attempt record")
+        if args.phase == "start":
+            if args.failed:
+                raise ValueError("--failed requires --phase finish")
+            if current and prior and prior.get("token") == current and prior.get("run") == run:
+                raise Refused("a host attempt is already open")
+            if capture and current and evidence.is_open(work, row, role, name, run):
+                raise Refused("an attempt is already open")
+            record = {"status": "open"}
 
-        def reserve(token):
-            nonlocal record
-            record = evidence.start(work, context(token), meta)
+            def reserve(token):
+                nonlocal record
+                if capture:
+                    record = evidence.start(work, context(token), meta, lead=observed)
+                roster._replace(pending, json.dumps(dict(identity, token=token)).encode())
 
-        record = None
-        roster.begin_attempt(work, row, role, name, reserve=reserve)
-    else:
-        if not current:
-            raise Refused("no current host attempt")
-        data = None if args.failed else output.read_bytes()
-        record = evidence.finish(work, context(current), metadata=meta, output=data, success=not args.failed)
-        if not args.failed:
-            if not record["allowed"]:
-                raise Refused("host evidence conflicts with the assignment")
-            roster.finish_attempt(work, row, role, name, current, data)
+            roster.begin_attempt(work, row, role, name, reserve=reserve)
+        else:
+            if not current or prior != dict(identity, token=current):
+                raise Refused("no matching native attempt")
+            data = None if args.failed else output.read_bytes()
+            record = {"status": "failed" if args.failed else "complete"}
+            if capture:
+                record = evidence.finish(work, context(current), metadata=meta, output=data,
+                                         success=not args.failed, lead=observed)
+            if not args.failed:
+                if capture and not record["allowed"]:
+                    pending.unlink(missing_ok=True)
+                    raise Refused("host evidence conflicts with the assignment")
+                roster.finish_attempt(work, row, role, name, current, data)
+            pending.unlink(missing_ok=True)
     print(json.dumps(record, indent=2))
     return 0

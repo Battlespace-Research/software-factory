@@ -279,7 +279,7 @@ def _json_list(key: str, review: dict[str, Any]) -> list[Any]:
 _STAMP_LINE = re.compile(r"<!--\s*factory:.*-->")
 
 
-def _without_stamp(text: str) -> str:
+def without_stamp(text: str) -> str:
     """Drop trailing blank lines and, when the last line is the adapter's ``<!-- factory: ... -->`` stamp, that line too."""
     lines = text.split("\n")
     while lines and not lines[-1].strip():
@@ -302,7 +302,7 @@ def read_review_file(path: Path, lens: str, nit_cap: int = DEFAULT_NIT_CAP) -> R
         text = Path(path).read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         raise ReviewFormatError("the file is not valid UTF-8") from None
-    text = _without_stamp(_normalize(text))
+    text = without_stamp(_normalize(text))
     if text.lstrip().startswith("{"):
         try:
             data = json.loads(text)

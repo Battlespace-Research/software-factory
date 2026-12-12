@@ -1,30 +1,33 @@
 """Opt-in failure assessments. Run a fresh read-only command, then separately record its exact answer."""
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import os
+import subprocess
 import tempfile
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
 from swfactory import assessments as a, evidence
-from swfactory.adapters import plan_invocation, run_invocation
-from swfactory.assignments import active_assignment, digest, implementation, team
+from swfactory.adapters import plan_command, run_invocation
+from swfactory.assignments import active_assignment, digest, implementation
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
 from swfactory.gitutil import run_git
 from swfactory.locate import find_project
 from swfactory.roles import ResolvedRole
 from swfactory.session_cli import check_unowned, checked_session
-from swfactory.targets import target_heads
-from swfactory.verdict import _without_stamp
+from swfactory.targets import target_heads, target_folder
+from swfactory.verdict import without_stamp
 from swfactory.workitems import find_work_item
 
 
 def add_commands(commands):
     group = commands.add_parser("assessment", help="assess a failed check without changing its result")
     actions = group.add_subparsers(dest="action", required=True)
-    for action in ("request", "run", "record", "pending"):
+    for action in ("capture", "request", "run", "record", "pending"):
         cmd = actions.add_parser(action)
         cmd.add_argument("id")
         cmd.add_argument("--project", type=Path)
@@ -32,8 +35,11 @@ def add_commands(commands):
             cmd.add_argument("--task", required=True)
             cmd.add_argument("--kind", choices=("quick", "acceptance", "full"), required=True)
             cmd.add_argument("--attempt", type=int, required=True)
+        if action in ("capture", "request"):
+            cmd.add_argument("--result", required=True, help="records-relative check log")
+        if action == "capture":
+            cmd.add_argument("--check", required=True, nargs=argparse.REMAINDER, help="executable and arguments")
         if action == "request":
-            cmd.add_argument("--result", required=True, help="records-relative failed log")
             cmd.add_argument("--exit-code", type=int, required=True)
             cmd.add_argument("--failed", action="append", required=True, help="one per failed test or stage")
             cmd.add_argument("--implementer-session", required=True)
@@ -53,6 +59,73 @@ def tested_commits(paths, item):
         commits = {".": run_git(paths.root, "rev-parse", "HEAD")}
     a.require(commits, "missing target commits")
     return commits
+
+
+def tested_changes(paths, commits):
+    """Record uncommitted product content separately from its base commits."""
+    changes = {}
+    for name in commits:
+        root = target_folder(paths, name)
+        scope = ["--", "."]
+        if root.resolve() == paths.records.resolve():
+            scope.extend([":(exclude)sw-factory", ":(exclude)sw-factory.yaml"])
+        elif paths.records.resolve().is_relative_to(root.resolve()):
+            scope.append(":(exclude)" + paths.records.resolve().relative_to(root.resolve()).as_posix())
+        diff = run_git(root, "diff", "--no-ext-diff", "--binary", "HEAD", *scope)
+        status = run_git(root, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", *scope)
+        files = run_git(root, "ls-files", "-o", "-z", "--exclude-standard", *scope)
+        extra = {}
+        for rel in filter(None, files.split("\0")):
+            path = root / rel
+            if path.is_symlink():
+                extra[rel] = os.readlink(path)
+            elif path.is_file():
+                extra[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+        changes[name] = digest(dict(diff=diff, status=status, untracked=extra)) if diff or status or extra else "clean"
+    return changes
+
+
+def _capture(paths, item, args, actor, session, stem):
+    """Bind a single check's actual command outcome to the code that ran."""
+    records = paths.records
+    target = records / args.result
+    receipt = a.capture_path(item.path, stem)
+    a.require(args.check and args.check[0] and not Path(args.result).is_absolute()
+              and ":" not in args.result and "\\" not in args.result and ".." not in Path(args.result).parts
+              and target.resolve().parent == (item.path.resolve() / "reviews")
+              and target.resolve() == target and target.suffix in (".log", ".txt"),
+              "supply --check and a new records-relative .log or .txt under the item's reviews")
+
+    def resolve(_):
+        cfg = load_project_config(records / PROJECT_CONFIG)
+        settings = cfg.orchestration or {}
+        a.require(settings.get("failure_review") and bool(settings.get("ownership")) == bool(session),
+                  "assessment configuration changed")
+        if not session:
+            a.require(_local_actor(cfg, args) == actor, "lead changed during check")
+        commits = tested_commits(paths, item)
+        return dict(output=str(target), commits=commits, changes=tested_changes(paths, commits),
+                    verification=settings["verification"], role=settings["failure_review"], actor=actor)
+
+    before = resolve(stem)
+    a.require(not receipt.exists() and not target.exists(), "this check already has a capture or result")
+    with (session.job("capture:" + stem, resolve) if session else nullcontext()) as job:
+        with tempfile.TemporaryDirectory(prefix="sw-factory-check-") as folder:
+            inventory = Path(folder) / "failed.json"
+            env = dict(os.environ, SW_FACTORY_FAILURES_FILE=str(inventory))
+            result = subprocess.run(args.check, cwd=paths.root, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+            failed = a.failure_ids(result.stdout) if result.returncode else []
+            if result.returncode and inventory.is_file():
+                failed = json.loads(inventory.read_bytes())
+        with job.publish() if job else nullcontext():
+            a.require(resolve(stem) == before and not receipt.exists(), "tested state changed during check")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(result.stdout)
+            saved = a.save_capture(records, item, stem, args.result, result.returncode, failed,
+                                   before["commits"], before["changes"])
+            return dict(saved, capture=str(receipt))
 
 
 def _assignment(work, task):
@@ -78,7 +151,9 @@ def _request(paths, item, cfg, args):
             row = implementation(item.path, cfg, task, commits, args.author, args.decision, log)
         except ValueError as err:
             raise a.Refused(str(err)) from err
-    path = a.note_failure(paths.records, item, args, row, commits, cfg.orchestration["failure_review"])
+    a.require(row["policy"]["verification"] == cfg.orchestration["verification"], "verification policy changed")
+    path = a.note_failure(paths.records, item, args, row, commits, tested_changes(paths, commits),
+                          cfg.orchestration["failure_review"])
     return dict(failure=str(path), pending=True)
 
 
@@ -92,15 +167,15 @@ def _snapshot(paths, item, args, actor, stem):
     records = paths.records
     cfg = load_project_config(records / PROJECT_CONFIG)
     settings = cfg.orchestration or {}
-    failure = a.check_failure(records, item, args, tested_commits(paths, item))
+    commits = tested_commits(paths, item)
+    failure = a.check_failure(records, item, args, commits, tested_changes(paths, commits))
     row = _assignment(item.path, failure["artifact"])
     policy = row["policy"]
     role = settings.get("failure_review")
-    a.require(role == failure["role"] and role in policy["roles"] and row["digest"] == failure["assignment"] and
-              team(cfg, policy["origin"], row["author"]) == policy, "assessment assignment or policy changed")
-    binding = policy["roles"][role]["resolved"]
-    a.require(binding["vendor"] != failure["author"] and binding["access"] == "read-only"
-              and binding["run_as"] != "main", "assessment needs an independent read-only reviewer")
+    a.require(role == failure["role"] and row["digest"] == failure["assignment"]
+              and row["author"] == failure["author"] and settings.get("verification") == policy["verification"],
+              "assessment assignment or policy changed")
+    binding = a.reviewer_binding(row, role)
     a.require(settings["ownership"] == bool(actor.get("host")), "ownership policy changed")
     if not settings["ownership"]:
         a.require(_local_actor(cfg, args) == actor, "lead changed during assessment")
@@ -114,7 +189,7 @@ def _evidence_row(work, snap):
     failure = snap["failure"]
     row = _assignment(work, failure["artifact"])
     role = snap["binding"]["role"]
-    reviewer = "assessment-" + digest(failure)[:20]
+    reviewer = a.reviewer_id(failure)
     a.require(all(entry["id"] != reviewer for entry in row["roster"].get(role, [])),
               "assessment ID conflicts with a panel reviewer")
     return row, role, reviewer
@@ -122,11 +197,11 @@ def _evidence_row(work, snap):
 
 def _prompt(records, failure):
     text = (factory_home() / "prompts/failure-assessment.md").read_text(encoding="utf-8")
-    data = {k: failure[k] for k in ("task", "kind", "attempt", "commits", "failed", "exit_code")}
+    data = {k: failure[k] for k in ("task", "kind", "attempt", "commits", "changes", "failed", "exit_code")}
     for name in ("result", "baseline"):
         source = failure[name]
         if source:
-            raw = a.evidence_file(records, source["path"]).read_text(encoding="utf-8")
+            raw = a.decode(a.evidence_file(records, source["path"]).read_bytes())
             if name == "baseline":
                 raw = {n: line for n, line in enumerate(raw.splitlines(), 1)
                        if any(test in line for test in failure["failed"])}
@@ -143,7 +218,7 @@ def _proposal(work, records, snap, result, output, token):
     # Keep a session claim even if this attempt returned a malformed answer.
     claim = a.path_for(work, digest(dict(session=session)), "reviewer-session")
     a.write(claim, dict(assignment=snap["assignment"], token=token))
-    data = a.parse(_without_stamp(output.read_text(encoding="utf-8")))
+    data = a.parse(without_stamp(output.read_text(encoding="utf-8")))
     a.require(set(data) == {"entries"}, "expected entries only")
     a.validate(records, failure, data["entries"])
     role = snap["binding"]
@@ -157,6 +232,9 @@ def _run(paths, item, args, session, actor, stem):
     def resolve(_):
         return _snapshot(paths, item, args, actor, stem)
 
+    def lead_sample():
+        return session.last_lead if session else getattr(args, "lead_evidence", None)
+
     snap = resolve(stem)
     output = Path(snap["output"])
     receipt = a.path_for(work, stem, "dispatch")
@@ -165,33 +243,39 @@ def _run(paths, item, args, session, actor, stem):
     ctx = evidence.context(row, role, reviewer, token, output, session=actor["session"], run=actor["run"])
     enabled = snap["verification"] != "off"
     with (session.job("assessment:" + stem, resolve) if session else nullcontext()) as job:
-        with job.publish() if job else nullcontext():
-            a.require(snap == resolve(stem), "assessment changed before dispatch")
-            if enabled:
-                evidence.start(work, ctx)
-            a.write(receipt, dict(token=token, status="pending"), replace=True)
         with tempfile.TemporaryDirectory(prefix="sw-factory-assess-") as folder:
             staged = Path(folder) / "answer.md"
             binding = ResolvedRole(**snap["binding"])
-            # Select the existing headless command route for both vendors, including a Claude lead.
-            inv = plan_invocation(binding, "openai", staged)
+            inv = plan_command(binding, staged)
             a.require(inv.kind == "command" and inv.sandbox == "read-only", "need a read-only command")
-            result = run_invocation(inv, binding, _prompt(paths.records, snap["failure"]), staged,
-                                    capture_evidence=True)
+            prompt = _prompt(paths.records, snap["failure"])
             with job.publish() if job else nullcontext():
-                a.require(snap == resolve(stem) and a.read(receipt).get("token") == token, "stale assessment")
-                proposal = None
-                try:
+                a.require(snap == resolve(stem), "assessment changed before dispatch")
+                a.write(receipt, dict(token=token, status="pending"), replace=True)
+                if enabled:
+                    evidence.start(work, ctx, lead=lead_sample())
+            closed = False
+            result = None
+            try:
+                result = run_invocation(inv, binding, prompt, staged, capture_evidence=True)
+                with job.publish() if job else nullcontext():
+                    a.require(snap == resolve(stem) and a.read(receipt).get("token") == token, "stale assessment")
                     proposal = _proposal(work, paths.records, snap, result, staged, token)
-                finally:
                     if enabled:
-                        outcome = evidence.finish(work, ctx, observation=result.observation,
-                                                  output=a.encode(proposal) if proposal else None,
-                                                  success=proposal is not None)
-                a.require(not enabled or outcome["allowed"], "insufficient or conflicting assessment evidence")
-                a.write(output, proposal, replace=True)
-                a.write(receipt, dict(token=token, status="ready", session=result.observation.session,
-                                      proposal=digest(proposal)), replace=True)
+                        outcome = evidence.finish(work, ctx, lead=lead_sample(), observation=result.observation, output=a.encode(proposal))
+                        closed = True
+                        a.require(outcome["allowed"], "insufficient or conflicting assessment evidence")
+                    a.write(output, proposal, replace=True)
+                    a.write(receipt, dict(token=token, status="ready", session=result.observation.session,
+                                          proposal=digest(proposal)), replace=True)
+            finally:
+                if enabled and not closed:
+                    # Never publish a stale result. A superseding invocation owns its own evidence.
+                    try:
+                        evidence.finish(work, ctx, observation=result.observation if result else None, success=False)
+                    except ValueError:
+                        if a.read(receipt).get("token") == token:
+                            raise
     return dict(input=str(output))
 
 
@@ -200,14 +284,9 @@ def _record(paths, item, args, actor, stem):
     work = item.path
     path = Path(snap["output"])
     a.require(args.input.resolve() == path, "wrong assessment output")
-    proposal = a.read(path)
-    receipt = a.read(a.path_for(work, stem, "dispatch"))
-    a.require(receipt.get("status") == "ready" and receipt.get("proposal") == digest(proposal)
-              and receipt["token"] == proposal["token"] and proposal["context"] == digest(snap)
-              and all(proposal.get(k) == v for k, v in snap["failure"].items()), "stale or invalid assessment")
-    row, role, reviewer = _evidence_row(work, snap)
-    a.require(evidence.accepted(work, row, role, reviewer, proposal["token"], path), "assessment lacks evidence")
-    a.validate(paths.records, snap["failure"], proposal["entries"])
+    row = _assignment(work, snap["failure"]["artifact"])
+    proposal = a.validated_answer(work, paths.records, stem, snap["failure"], row)
+    a.require(proposal.get("context") == digest(snap), "stale assessment")
     final = a.path_for(work, stem, "assessment")
     a.write(final, proposal)
     return dict(assessment=str(final))
@@ -230,9 +309,12 @@ def _command(args):
             return _request(paths, item, cfg, args)
         if args.action == "record":
             return _record(paths, item, args, actor, stem)
+    if args.action == "capture":
+        return _capture(paths, item, args, actor, session, stem)
     return _run(paths, item, args, session, actor, stem)
 
 
 def command(args):
-    print(json.dumps(_command(args)))
-    return 0
+    result = _command(args)
+    print(json.dumps(result))
+    return result["exit_code"] if args.action == "capture" else 0

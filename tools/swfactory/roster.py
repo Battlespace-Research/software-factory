@@ -7,12 +7,12 @@ import re
 import tempfile
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from swfactory.assignments import artifact_dir, latest, members, read_round
 from swfactory.panel import MAINTAINABILITY, PanelResult, _finding_table, render_panel_summary
-from swfactory.verdict import BLOCKING_SEVERITIES, DEFAULT_NIT_CAP, panel_path, read_review_file, review_path
+from swfactory.verdict import BLOCKING_SEVERITIES, DEFAULT_NIT_CAP, Finding, panel_path, read_review_file, review_path
 
 
 def _label(role: str, reviewer: str) -> str:
@@ -48,8 +48,27 @@ def _replace(path: Path, data: bytes):
         temp.unlink(missing_ok=True)
 
 
-def _binding(row, role, reviewer, token):
-    return dict(assignment=row["digest"], role=role, reviewer=reviewer, attempt=token)
+def _binding(row, role, reviewer, token, pending=None):
+    record = dict(assignment=row["digest"], role=role, reviewer=reviewer, attempt=token)
+    if pending:
+        record["pending"] = [asdict(f) for f in pending.values()]
+    return record
+
+
+def _checked_receipt(path, row, role, reviewer):
+    record = json.loads(path.read_bytes())
+    if not isinstance(record, dict) or not record.get("attempt"):
+        raise ValueError("invalid review receipt")
+    try:
+        pending = {value["id"]: Finding(**value) for value in record.get("pending", [])}
+    except (KeyError, TypeError):
+        raise ValueError("invalid pending findings") from None
+    expected = _binding(row, role, reviewer, record["attempt"], pending)
+    if "output" in record:
+        expected["output"] = record["output"]
+    if record != expected:
+        raise ValueError("stale review receipt")
+    return record, pending
 
 
 @contextmanager
@@ -70,20 +89,25 @@ def open_token(work, row, role, reviewer):
     receipt = _receipt(work, row, role, reviewer)
     if not receipt.exists():
         return None
-    record = json.loads(receipt.read_bytes())
-    if not isinstance(record, dict) or not record.get("attempt"):
-        raise ValueError("invalid review receipt")
-    if "output" in record:
-        return None
-    if record != _binding(row, role, reviewer, record["attempt"]):
-        raise ValueError("stale review receipt")
-    return record["attempt"]
+    record, _ = _checked_receipt(receipt, row, role, reviewer)
+    return None if "output" in record else record["attempt"]
 
 
 def begin_attempt(work: Path, row: dict, role: str, reviewer: str, *, reserve=None) -> str:
     """Invalidate credit before dispatch. Only finish_attempt may publish the staged bytes."""
     with _slot(work, row, role, reviewer) as (path, receipt):
         token = uuid.uuid4().hex
+        pending = {}
+        if receipt.exists() and role != "lens-" + MAINTAINABILITY:
+            # Check the outgoing evidence before reserve makes a new attempt current.
+            old, pending = _checked_receipt(receipt, row, role, reviewer)
+            if "output" in old:
+                try:
+                    review = _credit(work, row, role, reviewer, DEFAULT_NIT_CAP, old)
+                except (FileNotFoundError, ValueError):
+                    pass  # An invalid vote cannot resolve earlier findings.
+                else:
+                    _reconcile(pending, review)
         if reserve:
             reserve(token)
         prior = [p for p in (receipt, path) if p.exists()]
@@ -94,15 +118,15 @@ def begin_attempt(work: Path, row: dict, role: str, reviewer: str, *, reserve=No
             archive = Path(tempfile.mkdtemp(dir=root, prefix=""))
             for source in prior:
                 source.rename(archive / source.name)
-        _replace(receipt, json.dumps(_binding(row, role, reviewer, token)).encode())
+        _replace(receipt, json.dumps(_binding(row, role, reviewer, token, pending)).encode())
         return token
 
 
 def finish_attempt(work: Path, row: dict, role: str, reviewer: str, token: str, output: bytes) -> Path:
     """The caller checks authority, target, current policy and evidence before publishing."""
     with _slot(work, row, role, reviewer) as (path, receipt):
-        binding = _binding(row, role, reviewer, token)
-        if json.loads(receipt.read_bytes()) != binding:
+        binding, _ = _checked_receipt(receipt, row, role, reviewer)
+        if binding["attempt"] != token or "output" in binding:
             raise ValueError(f"superseded or duplicate attempt for {role}/{reviewer}")
         _replace(path, output)
         binding["output"] = hashlib.sha256(output).hexdigest()
@@ -138,27 +162,37 @@ class _History:
                 labels.add(label)
                 if member["rounds"] == "all" or self.passed.get(key) != member:
                     run[role].append(member)
-            if role in self.carry and self.policy == row["policy"]:
+            if role in self.carry and self.policy == row["policy"] and not row.get("change"):
                 carried[role] = self.carry[role]
         if fresh or row.get("fresh") or row["artifact"] in ("spec", "plan") or len(carried) == len(run):
             carried.clear()
         return {k: v for k, v in run.items() if k not in carried}, carried
 
 
-def _credit(work, row, role, name, nit_cap):
+def _credit(work, row, role, name, nit_cap, receipt):
     path = report_path(work, row, role, name)
-    receipt = json.loads(_receipt(work, row, role, name).read_bytes())
-    if not isinstance(receipt, dict) or not receipt.get("attempt"):
-        raise ValueError("missing attempt")
-    binding = _binding(row, role, name, receipt["attempt"])
-    binding["output"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if receipt != binding:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != receipt.get("output"):
         raise ValueError("stale report or incorrect assignment")
     if row["policy"].get("verification") in ("report", "required"):
         from swfactory.evidence import accepted
         if not accepted(work, row, role, name, receipt["attempt"], path):
             raise ValueError("missing or rejected attempt evidence")
-    return read_review_file(path, role.removeprefix("lens-"), nit_cap), binding
+    review = read_review_file(path, role.removeprefix("lens-"), nit_cap)
+    if len({f.id for f in review.findings}) != len(review.findings):
+        raise ValueError("duplicate finding ID in one report")
+    if len({p.id for p in review.prior}) != len(review.prior):
+        raise ValueError("duplicate earlier finding status")
+    return review
+
+
+def _reconcile(pending, review):
+    """The same reviewer must explicitly address named blockers, including on retries."""
+    for prior in review.prior:
+        repeated = any(f.severity in BLOCKING_SEVERITIES and
+                       f.summary.startswith(f"Repeats {prior.id}, not fixed:") for f in review.findings)
+        if prior.status != "not fixed" or repeated:
+            pending.pop(prior.id, None)
+    pending.update((f.id, f) for f in review.findings if f.severity in BLOCKING_SEVERITIES)
 
 
 def _collect(work, row, history, nit_cap, fresh=False):
@@ -178,11 +212,9 @@ def _collect(work, row, history, nit_cap, fresh=False):
             _, pending = history.open.get(key, (member, {}))
             history.open[key] = member, pending
             try:
-                review, receipt = _credit(work, row, *key, nit_cap)
-                if len({f.id for f in review.findings}) != len(review.findings):
-                    raise ValueError("duplicate finding ID in one report")
-                if len({p.id for p in review.prior}) != len(review.prior):
-                    raise ValueError("duplicate earlier finding status")
+                receipt, prior = _checked_receipt(_receipt(work, row, *key), row, *key)
+                pending.update(prior)
+                review = _credit(work, row, *key, nit_cap, receipt)
             except FileNotFoundError:
                 result.missing.append(label)
                 outcomes.append(f"- {label}: MISSING")
@@ -193,21 +225,11 @@ def _collect(work, row, history, nit_cap, fresh=False):
                 continue
             outcomes.append(f"- {label}: {review.verdict} (attempt {receipt['attempt']}, SHA256 {receipt['output']})")
             result.warnings.extend(f"{label}: {warning}" for warning in review.warnings)
-            for prior in review.prior:
-                # Repeated blockers receive a new ID in Findings. An omitted prior
-                # status leaves the obligation open, as does a missing repeat.
-                repeated = any(f.severity in BLOCKING_SEVERITIES and
-                               f.summary.startswith(f"Repeats {prior.id}, not fixed:")
-                               for f in review.findings)
-                if prior.status != "not fixed" or repeated:
-                    pending.pop(prior.id, None)
-            for finding in review.findings:
-                if advisory:
-                    result.follow_ups.append((label, finding))
-                elif finding.severity in BLOCKING_SEVERITIES:
-                    pending[finding.id] = finding
-                else:
-                    other.append((label, finding))
+            if advisory:
+                result.follow_ups.extend((label, f) for f in review.findings)
+            else:
+                _reconcile(pending, review)
+                other.extend((label, f) for f in review.findings if f.severity not in BLOCKING_SEVERITIES)
             if not advisory and (review.verdict == "CHANGES" or pending):
                 result.verdict = "CHANGES"
                 result.blocking.extend((label, finding) for finding in pending.values())

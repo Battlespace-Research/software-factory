@@ -461,15 +461,16 @@ def _cited_run(repo: Path, report: str, sha: str) -> tuple[bool, str]:
 
 
 def _verify_full(
-    repo: Path, cfg: ProjectConfig, run_verify: bool, builds_approved: bool, verified: tuple[str, str] | None = None
+    repo: Path, cfg: ProjectConfig, run_verify: bool, builds_approved: bool, verified: tuple[str, str] | None = None,
+    capture=None,
 ) -> tuple[bool, str]:
     if verified is not None:
         return _cited_run(repo, *verified)
-    return _run_verify(cfg.verify_full, repo, cfg.builds, run_verify, builds_approved, "")
+    return _run_verify(cfg.verify_full, repo, cfg.builds, run_verify, builds_approved, "", capture)
 
 
 def _run_verify(
-    command: str | None, cwd: Path, builds: str, run_verify: bool, builds_approved: bool, label: str
+    command: str | None, cwd: Path, builds: str, run_verify: bool, builds_approved: bool, label: str, capture=None,
 ) -> tuple[bool, str]:
     """Run a full verify ``command`` in ``cwd``. ``label`` names what it is for, in the message of a missing command."""
     if not run_verify:
@@ -482,6 +483,8 @@ def _run_verify(
         done = subprocess.run(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True)
     except OSError as err:
         return False, f"cannot run the verify command {command!r}: {err}"
+    if capture and done.returncode:
+        capture(done.returncode, done.stdout + done.stderr)
     output = (done.stdout + done.stderr).decode("utf-8", errors="replace")
     lines = [line.rstrip() for line in output.splitlines()]
     while lines and not lines[-1]:
@@ -515,6 +518,7 @@ def run_gate(
     run_verify: bool = True,
     builds_approved: bool = False,
     verified: tuple[str, str] | None = None,
+    capture=None,
 ) -> GateReport:
     """Run every check for ``item`` in the project at ``repo`` (its root, with the branch to merge checked
     out) and return the report; a check that fails does not stop the ones after it.
@@ -536,7 +540,7 @@ def run_gate(
         _run_check("reviewed-commit", lambda: _reviewed_commit(repo, reviewed_commit, refs, item.id)),
         _run_check("size-cap", lambda: _size_cap(repo, cfg, refs, item.id)),
         _run_check("id-unused-on-base", lambda: _id_unused(repo, cfg, item, refs)),
-        _run_check("verify-full", lambda: _verify_full(repo, cfg, run_verify, builds_approved, verified)),
+        _run_check("verify-full", lambda: _verify_full(repo, cfg, run_verify, builds_approved, verified, capture)),
         _run_check("spot-check", lambda: _spot_check(spot_check)),
     ]
     return GateReport(checks, all(check.ok for check in checks), head)
@@ -696,7 +700,8 @@ def _cited_beside(
 
 
 def _verify_targets(
-    paths: ProjectPaths, cfg: ProjectConfig, targets: list[str], run_verify: bool, builds_approved: bool
+    paths: ProjectPaths, cfg: ProjectConfig, targets: list[str], run_verify: bool, builds_approved: bool,
+    capture=None,
 ) -> list[GateCheck]:
     """``verify-full``: the full command of each target (its own setting, else the project's), run once per
     distinct command in the product root. The check is named ``verify-full`` when one command serves every
@@ -714,7 +719,7 @@ def _verify_targets(
         for labelled in [[path] for path in group] if command is None else [group]:
             label = ", ".join(labelled)
             ok, detail = _run_verify(
-                command, paths.root, "ask" if asks[command] else "allow", run_verify, builds_approved, label
+                command, paths.root, "ask" if asks[command] else "allow", run_verify, builds_approved, label, capture
             )
             checks.append(GateCheck("verify-full" if one_for_all else f"verify-full {label}", ok, detail))
     return checks
@@ -729,6 +734,7 @@ def run_gate_beside(
     run_verify: bool = True,
     builds_approved: bool = False,
     verified: tuple[str, str] | None = None,
+    capture=None,
 ) -> GateReport:
     """The gate for an item whose code is in the product's own repos (``targets.yaml``): the base, reviewed-commit
     and size checks run once per target (named ``<check> <path>``), the full verify once per distinct command, and
@@ -766,7 +772,7 @@ def run_gate_beside(
     if states and verified is not None:
         checks.append(_run_check("verify-full", lambda: _cited_beside(paths, states, verified[0], cited)))
     elif states:
-        checks.extend(_verify_targets(paths, cfg, [state.path for state in states], run_verify, builds_approved))
+        checks.extend(_verify_targets(paths, cfg, [state.path for state in states], run_verify, builds_approved, capture))
     checks.append(_run_check("spot-check", lambda: _spot_check(spot_check)))
     commit = format_target_commits(heads) if states and len(heads) == len(states) else ""
     return GateReport(checks, all(check.ok for check in checks), commit)

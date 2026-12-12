@@ -38,7 +38,10 @@ and rejects mismatches. Required mode blocks dispatch when proof is unavailable.
 
 After a failed quick, acceptance or full check, the lead records each failed ID,
 the original log and exit code, the implementing assignment and all tested commits.
-Each attempt has its own record. An initial quick failure can precede any panel.
+Each attempt has its own record. Capture the original command, its full failure
+inventory, result digest, base revisions and uncommitted product state together.
+The command tester and full gate retain failed checks automatically. The original
+implementer and frozen reviewer bindings survive later profile edits. An initial quick failure can precede any panel.
 The implementation snapshot stores the original author and policy without a vote.
 Its assessment uses the reserved evidence folder `r0`. Review rounds still begin
 at one and inherit that author and policy.

@@ -1,5 +1,6 @@
 """CLI opt-in review exercises. No vendor executable is launched."""
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,9 @@ SHA = "a" * 40
 
 
 @pytest.fixture
-def review(tmp_path, monkeypatch):
+def review(tmp_path, tmp_path_factory, monkeypatch):
+    tmp_path = tmp_path / "product"
+    tmp_path.mkdir()
     monkeypatch.delenv("FACTORY_HOME", raising=False)
     work = tmp_path / "sw-factory/work/FEA-9-demo"
     work.mkdir(parents=True)
@@ -36,8 +39,8 @@ tracks:
 ## Lens: correctness
 - Verify observed behavior.
 """)
-    prompt = tmp_path / "prompt"
-    prompt.write_text("Check behavior")
+    (tmp_path / "prompt").write_text("Managed input")
+    staging = tmp_path_factory.mktemp("briefs")
     monkeypatch.setattr(cli, "_reviewed_commit", lambda work: SHA)
     monkeypatch.setattr(session_cli, "code_identity", lambda *args, **kwargs: cli._reviewed_commit(work))
     calls = []
@@ -47,9 +50,12 @@ tracks:
         label = role.removeprefix("lens-")
         suffix = "" if reviewer == "primary" else f"--{reviewer}"
         output = work / f"reviews/{artifact}-r1-{label}{suffix}.md"
+        prompt = staging / f"{artifact}-{role}-{reviewer}.md"
+        prompt.write_text(f"Independent review for {role}/{reviewer}")
 
         def fake(inv, resolved, text, stage, **kwargs):
             assert not stage.is_relative_to(work)
+            assert text == f"Independent review for {role}/{reviewer}"
             calls.append(resolved.model)
             stage.write_text(f"VERDICT: {vote}")
             return SimpleNamespace(ok=not fail, out_path=stage, observation=observation, stderr_tail="failed",
@@ -288,7 +294,7 @@ def test_report_requires_lead_even_without_ownership(review, capsys, monkeypatch
     assert not (work / "assignments").exists() and not calls
 
 
-def test_approved_model_change_keeps_pending_findings(review):
+def test_approved_model_change_keeps_pending_findings(review, capsys):
     from swfactory.roster import aggregate
     from test_roster import BLOCK, CODE, FIXED, vote
 
@@ -304,6 +310,10 @@ def test_approved_model_change_keeps_pending_findings(review):
     cfg = work.parents[2] / "sw-factory.yaml"
     cfg.write_text(cfg.read_text().replace("extra-reviewer", "new-reviewer"))
     (work / "decisions.md").write_text("| D2 | today | Alice: change second | new model | |\n")
+    assert freeze(2, "--decision", "D2") != 0
+    acceptance = re.search(r"change roster T1 r2 [0-9a-f]{64}", capsys.readouterr().err)[0]
+    decision = work / "decisions.md"
+    decision.write_text(decision.read_text().replace("change second", acceptance))
     assert freeze(2, "--decision", "D2") == 0
     row = latest(work, "T1")
     assert row["change"]["new"][CODE][1]["model"] == "new-reviewer"

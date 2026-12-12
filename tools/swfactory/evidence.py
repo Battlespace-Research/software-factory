@@ -14,7 +14,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from swfactory.assignments import active_assignment, artifact_dir, digest
+from swfactory.assessment_identity import evidence_member, is_assessment
+from swfactory.assignments import active_assignment, artifact_dir, digest, members
 from swfactory.roles import profile_table
 from swfactory.sessions import record_lock
 
@@ -132,10 +133,14 @@ def context(row: dict, role: str, reviewer: str, token: str, output: Path, *,
     if not _text(session) or not _text(token) or type(fallback) is not bool:
         raise ValueError("missing session or attempt token, or invalid fallback")
     member = next((entry for entry in row["roster"].get(role, []) if entry["id"] == reviewer), None)
-    if not member and re.fullmatch("assessment-[0-9a-f]{20}", reviewer):
-        from swfactory.assessments import evidence_member
+    if not member and is_assessment(reviewer):
         member = evidence_member(row, role, reviewer, output)
-    if not member or (fallback and reviewer != "primary"):
+    tester = role == "tester" and re.fullmatch(r"tester-[1-9][0-9]*", reviewer)
+    if tester:
+        if output.name != f"{row['artifact']}-{reviewer}.md" or output.parent.name != "reviews":
+            raise ValueError("tester report differs from the assignment")
+        member = members(row["policy"], role)[0]
+    if not member or (fallback and reviewer != "primary" and not tester):
         raise ValueError("unknown assignment or no configured fallback")
     primary = {key: member[key] for key in ("model", "effort")}
     requested = row["policy"]["roles"][role]["fallback"] if fallback else primary
@@ -152,7 +157,7 @@ def _folder(work, ctx):
     role, reviewer, number = ctx["role"], ctx["reviewer"], ctx["round"]
     if (not re.fullmatch("[a-z][a-z0-9_-]*", role) or not re.fullmatch("[a-z][a-z0-9-]{0,31}", reviewer)
             or type(number) is not int or number < 0
-            or (number == 0 and not re.fullmatch("assessment-[0-9a-f]{20}", reviewer))):
+            or (number == 0 and not is_assessment(reviewer))):
         raise ValueError("invalid evidence assignment")
     path = artifact_dir(work, ctx["artifact"]) / f"r{number}" / f"{role}--{reviewer}"
     if not path.resolve().is_relative_to(work.resolve()):
@@ -211,7 +216,7 @@ def is_open(work, row, role, reviewer, run):
     return bool(previous and previous["status"] == "open" and previous["run"] == run)
 
 
-def start(work: Path, ctx: dict, metadata=None) -> dict:
+def start(work: Path, ctx: dict, metadata=None, *, lead=None) -> dict:
     """Reserve the next sequential attempt under the caller's item guard."""
     if ctx["verification"] == "required":
         raise ValueError("current providers cannot verify effort before dispatch")
@@ -220,10 +225,10 @@ def start(work: Path, ctx: dict, metadata=None) -> dict:
     binding = _binding(work, ctx)
     folder = _folder(work, ctx)
     with record_lock(work, folder / "attempts"):
-        return _reserve(folder, binding, ctx, metadata)
+        return _reserve(folder, binding, ctx, metadata, lead)
 
 
-def _reserve(folder, binding, ctx, metadata):
+def _reserve(folder, binding, ctx, metadata, lead):
     number, previous = _last(folder)
     if previous and previous["token"] == ctx["token"]:
         raise ValueError("duplicate attempt")
@@ -232,6 +237,8 @@ def _reserve(folder, binding, ctx, metadata):
     record = dict(binding, version=1, attempt=number + 1, requested=requested, status="open", allowed=False,
                   started_at=datetime.now(timezone.utc).isoformat(), start_observation=asdict(claim),
                   source=claim.source, observed=dict(model=None, effort=None))
+    if lead:
+        record["lead_start"] = lead
     return _save(folder, record, create=True)
 
 
@@ -251,7 +258,7 @@ def _validate_source(ctx, sample):
 
 
 def finish(work: Path, ctx: dict, *, observation=None, metadata=None, output: bytes | None = None,
-           success=True) -> dict:
+           success=True, lead=None) -> dict:
     """Close the matching attempt. Publish only these bytes and only if allowed."""
     binding = _binding(work, ctx)
     folder = _folder(work, ctx)
@@ -272,10 +279,13 @@ def finish(work: Path, ctx: dict, *, observation=None, metadata=None, output: by
         record.update(finished_at=datetime.now(timezone.utc).isoformat(),
                       source=sample.source, finish_observation=asdict(sample),
                       output_sha256=hashlib.sha256(output).hexdigest() if output is not None else None)
+        if lead:
+            record["lead_finish"] = lead
         return _save(folder, record, create=False)
 
 
-def accepted(work: Path, row: dict, role: str, reviewer: str, token: str, path: Path) -> bool:
+def accepted(work: Path, row: dict, role: str, reviewer: str, token: str, path: Path, *,
+             reviewer_session=None) -> bool:
     """Recheck even older rounds (including carried votes) against their own frozen policy."""
     if row["policy"]["verification"] == "off":
         return True
@@ -288,6 +298,9 @@ def accepted(work: Path, row: dict, role: str, reviewer: str, token: str, path: 
                            run=record["run"], fallback=record["fallback"])
         expected.update(output=path.resolve().relative_to(work.resolve()).as_posix(), grant=record["grant"])
         samples = [Observation(**record[key]) for key in ("start_observation", "finish_observation")]
+        if reviewer_session and (samples[-1].source not in ("codex-exec", "claude-result")
+                                 or samples[-1].session != reviewer_session):
+            return False
         for sample in samples:
             _validate_source(expected, sample)
         requested = dict(model=expected["model"], effort=expected["effort"])

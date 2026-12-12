@@ -122,11 +122,11 @@ Each `sw-factory role run tester` command gives the tester and its child process
 ## Team profiles
 
 Leave out `orchestration` to keep the original workflow. Even an empty mapping opts in.
-An opted-in project can dispatch code reviewers with or without ownership.
-Run other roles from the lead session. Render prompts to separate files outside
+The lead can dispatch code reviewers, document reviewers and a command tester
+with or without ownership. Render prompts to separate files outside
 the product and records folders. Keep reviewers independent.
 Document approval requires the current document panel. The gate rechecks the latest task panel before verification and before saving the report. An explicit reviewed commit must match the panel. For multiple targets supply the complete map. Use report mode to see what the provider confirms. Prompt rendering enforces external
-staging. Dispatch also refuses any brief inside the item's reviews folder.
+staging. Dispatch refuses any review brief inside the product or records folders.
 
 Use `sw-factory role freeze --item FEA-1 --artifact T2 --round 1 --host openai --author openai`
 to save the required categories and reviewers before assigning work. Supply
@@ -143,6 +143,8 @@ normal. Leave them in place so simultaneous attempts lock the same file.
 After a crash, follow session recovery and start a new attempt. The separate
 `r<N>/<role>--<reviewer>/` folders hold numbered execution records in report mode.
 Re-running one vote archives its earlier attempt and removes its credit.
+A replacement vote must still address each open finding by its original ID,
+including findings from an earlier attempt in the same round.
 A missing peer takes precedence over objections. A reviewer assigned only to the
 first round must resolve any blocking findings before leaving the review.
 Use `--fresh` when freezing a round to repeat every due category.
@@ -202,14 +204,18 @@ looks up a saved assignment. A task, spec or plan retains its author and review
 policy after a handoff. Assignments live in `assignments/<artifact>/r<N>.json`
 in the work folder. For older work, the factory checks the task's implementer or
 document author's commit trailers. If attribution is unclear, record the owner's
-decision naming just the responsible vendor in decisions.md. For example, use
-the decision text `Owner: openai responsible` with the configured approver's name
+decision naming the artifact and responsible vendor in decisions.md. For example, use
+the decision text `Owner: author T2 openai` with the configured approver's name
 and a reason. Add `--author openai --decision D1` to the contextual resolve command
 if D1 is that decision. Existing assignments ignore new profile defaults unless
 an owner explicitly authorizes a new roster. Policy changes
 also need an owner decision for a new round. Use a unique decision ID, write
 the approver's name followed by a colon in the Decision column, and give a reason
-in the Why column. Preserve the original rounds.
+in the Why column. For a roster change use the exact text the refusal supplies,
+for example `Owner: change roster T2 r2 DIGEST`. The digest binds the old
+assignment and proposed team, categories and selection rules. Obtain the owner's
+decision on that specific change. Cite the decision ID when freezing the new
+round. Preserve the original rounds.
 
 ## Lead sessions
 
@@ -260,7 +266,15 @@ Multiple models leave it unknown. Codex exec supplies a thread ID for
 correlation only. Neither provides effort. An explicit fallback starts
 another attempt and retains both requested bindings.
 
-For host-managed reviews in report mode, freeze the round first. With
+Set `SW_FACTORY_LEAD_METADATA` to a local JSON file with the same four fields
+described below to relay the lead's host observation. The factory reads it during
+acquisition and guarded commands. Compare discrepancies on standard error and
+the stored lead observations. Relayed fields never count as direct proof.
+
+For host-managed reviews in off or report mode, freeze the round first.
+Use a distinct native reviewer on its own host. Gemini always requires agy.
+In off mode omit `--metadata`. The start and finish still bind the report to its
+assignment without collecting model evidence. With
 ownership enabled, begin the native job, then issue these commands around
 the host's work. Use the actual session ID for the reviewer. Save the
 unchanged reply at the assigned review path before finish. End the native
@@ -313,6 +327,26 @@ Missing tools, a different version, refusal, invalid verdicts and timeouts
 leave the required vote incomplete. Retry only after the cause is resolved.
 Both observed model and effort remain unknown even on success. Report mode
 can credit a valid result. Required mode cannot.
+
+### Running the independent tester
+
+After a task review, resolve the task's saved tester. The lead starts a command
+tester from the product root with the paths for that layout. Use a fresh external
+brief and the next unused report number. For example, in an in-repo project run
+
+```console
+sw-factory role resolve tester --item FEA-1 --artifact T1 --host claude
+sw-factory role run tester --item FEA-1 --artifact T1 --round 1 --attempt 1 --host claude --prompt ../tester.md --out sw-factory/work/FEA-1-sample/reviews/T1-tester-1.md
+```
+
+The frozen role survives handoff. The command tester returns the whole report in
+its reply. The factory checks the job and checkout again before saving it. A
+successful dispatch can deliver a failing test. Check the first line for
+`RESULT: PASS`, `RESULT: FAIL` or `RESULT: INCOMPLETE`. In report mode the
+tester evidence lives under `assignments/T1/r1/tester--tester-1/`. It has no
+panel vote. For a native tester use the host's separate tester and capture its
+actual acceptance command as described below.
+
 ## Independent failure assessment
 
 A project opts in by naming a read-only reviewer. This example uses a role that
@@ -333,8 +367,29 @@ still needs `SW_FACTORY_HOST` and `SW_FACTORY_SESSION`. A lead without direct
 verification cannot dispatch in required mode. Use `--project` to identify the
 project or records home in either layout.
 
-Save the original failure log in the work item. Use a different file for each
-attempt. Request the assessment while the tested revisions are still checked out.
+Capture the actual command when you run it. The last option, `--check`,
+takes the executable and its arguments. It runs from the product root and
+returns the check's own exit code. A quick example follows.
+
+```console
+sw-factory assessment capture FEA-1 --task T1 --kind quick --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-quick-1.log --check python -m pytest -q
+```
+
+A capture records the commits, uncommitted product changes, result path,
+log digest, exit code and failed IDs. The runner can emit `FAILED test_a`,
+`FAIL: test_a` or `ERROR test_a`. For other formats have the check write a
+UTF-8 JSON array of all failed IDs to `SW_FACTORY_FAILURES_FILE`. Choose a
+new attempt number and a new .log or .txt path for each check. Request an
+assessment before editing or committing product code. An old log alone cannot
+establish the tested revision.
+
+The command tester captures a failing report automatically, with exit code 1
+and the IDs from its failure lines. The gate saves a capture for each failed
+full verification command and prints the log path, exit code and IDs. When a
+report gives no individual IDs, the recorded stage is `acceptance` or
+`verify-full`. Use the actual report or log in the request. For a milestone
+or a native tester, run the original check through `assessment capture` with
+the corresponding kind, task and attempt.
 Use the saved assignment of the implementing task and the actual implementer's
 session. For a quick failure before review round one, use `--author openai` or
 `--author claude` with the implementing vendor. Name the log
@@ -343,10 +398,10 @@ record the owner's decision in decisions.md and supply `--decision D1` with
 the actual decision ID. The factory saves the author and team in
 `assignments/<task>/implementation.json`. The first panel still uses round one. Supply the original nonzero exit code and repeat `--failed` once for each
 failed test or stage. The lead must enumerate the failures in the log. The factory
-checks every supplied ID against the log and the answer.
+requires the complete captured inventory in the request and the answer.
 
 ```console
-sw-factory assessment request FEA-1 --task T1 --kind acceptance --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-acceptance-1.log --exit-code 1 --failed test_a --failed test_b --implementer-session SESSION
+sw-factory assessment request FEA-1 --task T1 --kind acceptance --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-tester-1.md --exit-code 1 --failed test_a --failed test_b --implementer-session SESSION
 sw-factory assessment run FEA-1 --task T1 --kind acceptance --attempt 1
 sw-factory assessment record FEA-1 --task T1 --kind acceptance --attempt 1 --input FILE
 sw-factory assessment pending FEA-1
@@ -359,7 +414,8 @@ use `--kind quick`. For full verification, use `--kind full --task gate`, or
 Use records-relative paths for `--result` and `--baseline`. The default baseline
 is `sw-factory/baseline/expected-failures.md` if it exists. To cite a saved result
 on a base revision, supply `--baseline PATH --base-commit SHA` together. The file
-must identify that full commit and the cited failure.
+must identify that full commit on a separate `Base commit SHA` line and
+explicitly mark the cited ID as failed.
 
 The reviewer returns one entry per failure. Each cites a supplied file by test ID
 or an inclusive, one-based line range. Each includes an explanation and next action.
@@ -368,83 +424,18 @@ for a matching baseline or demonstrated lack of impact, `environment` for observ
 infrastructure trouble, and `inconclusive` for insufficient or conflicting evidence.
 
 The factory adds the tested commits and reviewer identity. Recording returns the
-`assessment` path under `reviews/<task>-<kind>-<attempt>-assessment.json`. Each
-command returns JSON on success (0). A refusal (1) or command error (2) reports
+`assessment` path under `reviews/<task>-<kind>-<attempt>-assessment.json`. Request, run, record and pending
+return JSON on success (0). A refusal (1) or command error (2) reports
 the reason on stderr. A rejected answer stays pending. Check the cause before
 asking a fresh session to assess that same log. The original result, baseline,
 retry rules, approval and gate verdict remain unchanged.
 
-### Checking model and effort
-
-Use `orchestration.verification` to choose how the factory treats missing evidence.
-The default `off` preserves existing stamps. In `report` mode unknown fields are
-allowed and mismatches are refused. In `required` mode both fields must be
-independently verified before the factory credits the work. No available
-provider currently confirms both. Preview lists missing fields before
-dispatch. The factory never switches modes automatically.
-
-With ownership on, acquire and check the session before work. Without
-ownership set `SW_FACTORY_HOST` and `SW_FACTORY_SESSION` for the actual lead
-in report mode, including commands that do not have a host argument.
-The factory checks that lead again before publication. Status, release
-and recovery remain available when a check refuses further work.
-
-For command roles the factory captures observations directly. A Claude
-success with a session ID and one modelUsage key identifies a model.
-Multiple models leave it unknown. Codex exec supplies a thread ID for
-correlation only. Neither provides effort. An explicit fallback starts
-another attempt and retains both requested bindings.
-
-For host-managed reviews in report mode, freeze the round first. With
-ownership enabled, begin the native job, then issue these commands around
-the host's work. Use the actual session ID for the reviewer. Save the
-unchanged reply at the assigned review path before finish. End the native
-job after it stops, even if the result was rejected.
-
-```console
-sw-factory role evidence FEA-1 --assignment T2:r1:lens-correctness:primary --phase start --session SESSION
-sw-factory role evidence FEA-1 --assignment T2:r1:lens-correctness:primary --phase finish --session SESSION --metadata FILE
-```
-
-Optional metadata is a minimal JSON object containing `thread_id`, `model`,
-`reasoningEffort` and a timezone-qualified `observed_at` timestamp.
-Relay only those fields from the host's thread details. A relayed value is
-unverified. Differences appear separately in discrepancies. Never include
-transcripts or credentials. Review the requested and observed fields in
-`assignments/<artifact>/r<N>/<role>--<reviewer>/attempt-<number>.json`.
-The panel rechecks the latest attempt and output digest before crediting a vote.
-
-If a host reviewer stops without a reply, use `--phase finish --failed` with
-the same assignment and session before ending the job. No reply is required.
-Retry with a fresh start. For a failed publication use a new attempt,
-even when the provider completed. A closed attempt with no matching
-report and receipt cannot earn a vote. If the attempt history is damaged,
-stop and restore the matching original records from version control before
-retrying. Never fill in a missing record by hand.
-
-Version 1 records store the assignment digest, reviewer, session, run,
-attempt number, token, timestamps, source and output digest. The primary
-request and actual request may differ on an explicit fallback. Compare
-`requested` with `observed`. A null observed field means unknown. The
-`allowed` flag describes the evidence decision only. A separate receipt
-and matching report are still required.
-
-### Optional Gemini peer
-
-Use `provider: gemini` only in a profile's reviewer list. Supply an explicit
-reviewer ID, model, effort and rounds. Use the exact model ID from the
-approved local installation. This peer cannot lead, implement, test or
-replace a missing reviewer. It never runs by default.
-
-Render a separate external Markdown brief. Include only the authorized
-inputs needed by this reviewer. Exclude other current answers. Dispatch
-with the peer's `--reviewer` ID. Do not supply a schema or fallback.
-The adapter requires agy 1.5.30 and runs one print request in plan mode
-with sandboxing, slash commands disabled and a 600-second limit. It stages
-only review.md in a new temporary folder outside the checkout. There is
-no repository context in that folder.
-
-Missing tools, a different version, refusal, invalid verdicts and timeouts
-leave the required vote incomplete. Retry only after the cause is resolved.
-Both observed model and effort remain unknown even on success. Report mode
-can credit a valid result. Required mode cannot.
+Keep the managed files together and never edit them by hand. For a stem such as
+`T1-quick-1`, `checks/<stem>.json` records the original check. Under `reviews/`,
+retain the result, `<stem>-failure.json` for the request, `<stem>-dispatch.json`
+for the invocation receipt, `<stem>-proposal.json` for the answer and
+`<stem>-assessment.json` for the recorded decision. Keep the corresponding
+`<digest>-reviewer-session.json` claim, which prevents session reuse, and the
+assignment's execution evidence. Missing or modified records can make an answer
+pending again. Pending includes a captured failure awaiting a request and omits
+superseded failed attempts.

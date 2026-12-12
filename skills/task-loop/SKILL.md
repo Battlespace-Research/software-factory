@@ -15,8 +15,8 @@ Uses skills: tdd, diagnosing-bugs, verification-before-completion
 
 ## Jobs and workers on either host
 
-Only frozen reviewers support command dispatch with orchestration enabled.
-Run other roles from the lead session.
+With orchestration enabled, use the frozen assignment for each reviewer and tester.
+Only the lead can dispatch the independent tester. A lens assignment grants no tester rights.
 With ownership enabled, follow orchestrate's lead acquisition procedure before work.
 Use `sw-factory session check ID` before each edit, dispatch and commit and require the
 lead role. Register an independent worker only for an existing frozen assignment using
@@ -84,9 +84,13 @@ attempt under the work item. Name each failed test or stage with a separate
 commits. Before the first review, supply the implementer's vendor with `--author`
 and name the log `<task>-quick-<attempt>.log`. If attribution is unclear, preserve
 the log and obtain an owner decision before dispatch. Record it in decisions.md
-and include its ID with `--decision`. A registered tester returns the log to the lead.
+and include its ID with `--decision`. Run each quick command through capture from the product root. Put its executable
+and arguments last. This preserves the check's own exit code. Retain the resulting
+`checks/` record and log. For nonstandard runners see the CLI reference on
+`SW_FACTORY_FAILURES_FILE`. Use only request, run and record after a failure.
 
 ```console
+sw-factory assessment capture FEA-1 --task T1 --kind quick --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-quick-1.log --check python -m pytest -q
 sw-factory assessment request FEA-1 --task T1 --kind quick --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-quick-1.log --exit-code 1 --failed test_a --implementer-session SESSION --author openai
 sw-factory assessment run FEA-1 --task T1 --kind quick --attempt 1
 sw-factory assessment record FEA-1 --task T1 --kind quick --attempt 1 --input FILE
@@ -143,7 +147,9 @@ Don't start a round numbered above `review.max_rounds` on your own, except the o
    - `<commits>`: the full SHAs that `git rev-list --reverse --first-parent <start>..HEAD` prints, joined by single spaces: oldest first, HEAD last. The last one is the **pinned commit** the tester tests, and its report names it.
    - `<verify.quick>`: the quick verify command, quoted for your shell. Then open the brief and check that its "Verify command" and "Acceptance check" lines show the commands exactly as written; if your shell changed them (quotes, `$`, `%`), correct those lines with your file-writing tool.
    - `<check>`: the acceptance check the plan's task names, or `none`. Before you start the tester, read the header or usage text of each script the brief runs and make sure the brief runs it where and how that text says (another operating system, a container, a shell).
-4. **Start the tester** as `sw-factory role resolve tester --host <vendor> --project .` says:
+4. **Start the tester.** With orchestration enabled use `sw-factory role resolve tester --host <vendor> --item <ID> --artifact <task>`. For a command tester, run `sw-factory role run tester --host <vendor> --item <ID> --artifact <task> --round <N> --attempt <try> --prompt <staging>/<task>-tester-brief-<try>.md --out <report>` from the product root. The report is `reviews/<task>-tester-<try>.md` under this item. In the brief require the complete reply with one `FAILED test_id` line per failure and no project writes. Inspect the actual report verdict even on exit 0. A captured failure uses this report as `--result` and 1 for `--exit-code`. For native testers, use the independent subagent below and have the lead capture the acceptance command when failure assessment is enabled. Follow the ordinary retry policy and never substitute another tester for a refused assignment.
+
+   For projects without orchestration, start the tester as `sw-factory role resolve tester --host <vendor> --project .` says:
    - `subagent`: spawn `bsri-sw-factory:` plus the name `invocation.agent` prints, here `bsri-sw-factory:tester` (`invocation.agent` prints the bare name, which can resolve to another plugin's or the user's own agent; spawn the bare name only when the factory's `agents/` files are installed directly, not through the plugin), with model `invocation.model_alias`, giving it the brief's text as its task.
    - `command`: `sw-factory role run tester --host <vendor> --project . --prompt <staging>/<task>-tester-brief-<try>.md --out <staging>/<task>-tester-reply-<try>.md`, in the background if your host limits how long a command may run. If it exits 1, run it once more with `--fallback` and say so in the next log entry; if that fails too, stop and tell the owner.
 5. **Edit nothing in the working tree while the tester runs,** so it tests exactly its pinned commit: no file edits, no `sw-factory work set-status`, no git command that writes. A fix you think of meanwhile goes into a patch file under `<staging>` (never in the project or the session scratchpad), applied only after step 6. A run tests its pinned commit (F28): when other sessions share this checkout and the run is long, start the tester in a detached worktree of that commit instead (`git worktree add --detach <staging>/tester-<task>-<try> <pinned commit>`, the tester working there, the worktree removed after step 6), provided the verify command runs from a fresh checkout; the shared checkout is then free for other work.

@@ -107,13 +107,16 @@ Then wait. When the owner says it is merged, check it: `git fetch origin` (if th
 ### When full verification fails
 
 If `orchestration.failure_review` is configured, retain the gate's FAIL and the
-unmodified verification output. Ask the lead to assess the failed attempt before
+unmodified verification output. The gate automatically captures each failed full
+command. Use the reported path, attempt, exit code and complete ID list. At a
+milestone run the actual full command through `assessment capture` with `--kind full`
+and the milestone ID, placing the command and arguments after `--check`. Ask the lead to assess the failed attempt before
 deciding what to do. Identify the saved implementation assignment for the tested
 change. A milestone uses `gate-m1` and a task from that milestone such as `M1-T1`
 in place of `gate` and `T1`. Use the actual failure ID, exit code, session and log.
 
 ```console
-sw-factory assessment request FEA-1 --task gate --kind full --attempt 1 --assignment-task T1 --result sw-factory/work/FEA-1-sample/reviews/gate-full-1.log --failed build --exit-code 1 --implementer-session SESSION
+sw-factory assessment request FEA-1 --task gate --kind full --attempt 1 --assignment-task T1 --result sw-factory/work/FEA-1-sample/reviews/gate-full-1.log --failed verify-full --exit-code 1 --implementer-session SESSION
 sw-factory assessment run FEA-1 --task gate --kind full --attempt 1
 sw-factory assessment record FEA-1 --task gate --kind full --attempt 1 --input FILE
 ```

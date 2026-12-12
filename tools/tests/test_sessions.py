@@ -639,7 +639,8 @@ def test_current_code_assignment(records, project, owned, monkeypatch, tmp_path,
         branch = run_git(root, "branch", "--show-current")
         (project / "targets.yaml").write_text(f"- {{path: ., branch: {branch}, base: base, start: {sha}}}\n")
     cfg = load_project_config(config)
-    freeze(project, cfg, "T1", 1, "openai", "openai", ".@" + sha if mapped else sha, ["lens-correctness"])
+    # A Codex host can dispatch its native reviewer for Claude-authored work.
+    freeze(project, cfg, "T1", 1, "openai", "claude", ".@" + sha if mapped else sha, ["lens-correctness"])
     args = ["FEA-1", "--project", str(records), "--assignment", ASSIGNMENT]
     assert cli.main(["session", "begin", *args]) == 0
     _commit_empty(root)

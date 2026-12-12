@@ -154,6 +154,7 @@ class Session:
         self.path = Path(common) / "sw-factory" / "sessions" / f"{item}.json"
         self.item = item
         self.check_lead = check_lead
+        self.last_lead = None
 
     def _read(self):
         try:
@@ -205,6 +206,10 @@ class Session:
                 # different branch, and unrelated item commits move the shared records HEAD.
                 keys = (expected.keys() | current.keys()) - {"branch", "records"}
                 changed = sorted(k for k in keys if expected.get(k) != current.get(k))
+                # A linked checkout may use another branch at the same product revision.
+                if (expected.get("root_checkout") != current.get("root_checkout")
+                        and expected.get("root_common") == current.get("root_common")):
+                    changed = [k for k in changed if k not in ("root_checkout", "root_branch")]
                 if changed:
                     if not accept:
                         raise Refused("handoff changed, check " + ", ".join(changed) + " before continuing")
@@ -221,14 +226,14 @@ class Session:
         session = os.getenv("SW_FACTORY_SESSION")
         run = os.getenv("SW_FACTORY_RUN")
         owner = state["owner"]
-        if owner and self.check_lead:
-            self.check_lead(owner["host"], owner["session"])
-        if owner and session == owner["session"] and run == owner["run"]:
-            return "lead", owner
-        worker = state["workers"].get(session)
-        if worker and run == worker["run"]:
-            return "worker", worker
-        raise Refused(f"{self.item}: missing or stale SW_FACTORY_SESSION or SW_FACTORY_RUN")
+        actor = owner if owner and session == owner["session"] else state["workers"].get(session)
+        if not actor or run != actor["run"]:
+            raise Refused(f"{self.item}: missing or stale SW_FACTORY_SESSION or SW_FACTORY_RUN")
+        if self.check_lead:
+            self.last_lead = self.check_lead(owner["host"], owner["session"])
+            if self.last_lead and self.last_lead["status"] != "off":
+                owner["evidence"] = self.last_lead
+        return ("lead" if actor is owner else "worker"), actor
 
     def _require_lead(self, state):
         identity, owner = self._identity(state)

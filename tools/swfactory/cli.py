@@ -693,6 +693,11 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             return _print_problems(["--verified-by cites an earlier run; leave out --no-verify"])
         verified = (args.verified_by, args.verified_at) if args.verified_by is not None else None
         options = {"run_verify": not args.no_verify, "builds_approved": args.builds_approved, "verified": verified}
+        failures = None
+        if (cfg.orchestration or {}).get("failure_review") and not args.no_verify and not verified:
+            from swfactory.gate_capture import FailedChecks
+            failures = FailedChecks(paths, item)
+            options["capture"] = failures.collect
         if cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed):
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
@@ -703,6 +708,8 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             if cfg.orchestration is not None and not hasattr(args, "gate_job"):
                 session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
             path = write_gate_report(item.path, report)
+            if failures:
+                failures.publish()
     except ConfigError as err:
         return _print_problems(err.problems)
     except (ValueError, OSError, GitError) as err:
@@ -1030,6 +1037,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--last-task", action="store_true", help="run last-task reviews")
         sub.add_argument("--fresh", action="store_true", help="do not carry earlier category passes")
         sub.add_argument("--start", metavar="COMMIT", help="start for line-count rules")
+    run.add_argument("--attempt", type=int, help="positive tester report number")
     run.add_argument("--reviewer", default="primary", metavar="ID", help="reviewer ID (default primary)")
     run.add_argument("--out", required=True, type=Path, metavar="FILE", help="where the reviewer's text is written")
     run.add_argument("--schema", type=Path, metavar="FILE", help="a JSON schema for the reply (Codex only)")
@@ -1456,6 +1464,11 @@ def _dispatch(args, handler):
                     session.check()
                 if not args.artifact or not args.round:
                     raise ValueError("supply --artifact and --round for dispatch")
+                if handler == _cmd_role_run and args.role == "tester":
+                    from swfactory.tester_dispatch import run_tester
+                    return run_tester(args, paths, item, session, run_invocation, _sandbox_check(paths.records))
+                if handler == _cmd_role_run and args.attempt is not None:
+                    raise ValueError("--attempt is only for tester reports")
                 row = assignments.latest(item.path, args.artifact)
                 if handler == _cmd_freeze or not row or args.round > row["round"]:
                     with session.mutation() if session else contextlib.nullcontext() as lead:

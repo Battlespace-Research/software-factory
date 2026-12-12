@@ -6,7 +6,7 @@ from test_cli_roster import review
 
 
 @pytest.mark.parametrize("side", ["wrong-output", "wrong-peer", "unknown-role", "missing-prompt", "other-vote"])
-def test_invalid_first_request_has_no_side_effects(review, side, monkeypatch):
+def test_invalid_first_request_has_no_side_effects(review, side, monkeypatch, tmp_path_factory):
     work, _, _ = review
     root = work.parents[2]
     member = "unexpected" if side == "wrong-peer" else "primary"
@@ -14,13 +14,14 @@ def test_invalid_first_request_has_no_side_effects(review, side, monkeypatch):
     suffix = "" if member == "primary" else "--" + member
     name = f"T1-r1-{role.removeprefix('lens-')}{suffix}.md"
     output = root / "invalid" if side == "wrong-output" else work / "reviews" / name
-    prompt = root / "prompt"
+    prompt = tmp_path_factory.mktemp("external") / "prompt"
+    prompt.write_text("brief")
     if side == "other-vote":
         prompt = work / "reviews/T2-r1-correctness--second.md"
         prompt.parent.mkdir()
         prompt.write_text("another reviewer's response")
     if side == "missing-prompt":
-        prompt = root / "missing.md"
+        prompt = prompt.parent / "missing.md"
     monkeypatch.setattr(cli, "run_invocation", lambda *a, **k: pytest.fail("invalid dispatch reached adapter"))
 
     def snapshot():

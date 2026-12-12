@@ -71,14 +71,17 @@ def test_preview_matches_assignment(tmp_path, layout, host, capsys, monkeypatch)
 
 
 def test_change_requires_recorded_reason_and_preserves_old_round(tmp_path):
-    from swfactory.assignments import freeze, read_round
+    from swfactory.assignments import change_text, freeze, read_round, members, team
 
     work = tmp_path / "FEA-1-demo"
     work.mkdir()
     role = "doc-reviewer-b"
     first = freeze(work, project(tmp_path), "spec", 1, "openai", "openai", "a" * 64, [role], revision=1)
     cfg = project(tmp_path, profiles={"codex": {"reviewers": {role: [peer("extra")]}}})
-    (work / "decisions.md").write_text("| D2 | today | owner: add a reviewer | extra perspective | |")
+    policy = team(cfg, "openai", "openai")
+    proposal = dict(first, round=2, policy=policy, roster={role: members(policy, role)})
+    text = change_text(first, proposal)
+    (work / "decisions.md").write_text(f"| D2 | today | owner: {text} | extra perspective | |")
     for ref in ("D3", "invalid"):
         with pytest.raises(ValueError, match="decision"):
             freeze(work, cfg, "spec", 2, "claude", None, "b" * 64, [role], decision=ref, revision=2)
@@ -111,7 +114,7 @@ def test_mixed_attribution_requires_owner(tmp_path):
     args = work, cfg, "T2", 1, "claude", "openai", "c" * 40, ["lens-correctness"]
     with pytest.raises(ValueError, match="decision"):
         freeze(*args)
-    (work / "decisions.md").write_text("| D1 | today | owner: openai responsible | mixed commits | |")
+    (work / "decisions.md").write_text("| D1 | today | owner: author T2 openai | mixed commits | |")
     assert freeze(*args, decision="D1")["author"] == "openai"
 
 
@@ -199,9 +202,9 @@ def test_explicit_author_needs_matching_decision(tmp_path, monkeypatch):
     assert cli.main(cmd) != 0
     decision = work / "decisions.md"
     for who, author, reason in [("other", "openai", "prior"), ("owner", "claude", "prior"), ("owner", "openai", "")]:
-        decision.write_text(f"| D1 | today | {who}: {author} responsible | {reason} | |")
+        decision.write_text(f"| D1 | today | {who}: author T1 {author} | {reason} | |")
         assert cli.main(cmd + ["--decision", "D1"]) != 0
-    decision.write_text("| D1 | today | owner: openai responsible | prior work | |")
+    decision.write_text("| D1 | today | owner: author T1 openai | prior work | |")
     assert cli.main(cmd + ["--decision", "D1"]) == 0
     assert not (work / "assignments").exists()
 
@@ -250,12 +253,13 @@ def test_bad_identity(tmp_path, artifact, identity, revision):
 
 
 def test_reuse_of_decision_refused(tmp_path):
-    from swfactory.assignments import freeze
+    from swfactory.assignments import change_text, freeze
 
-    (tmp_path / "decisions.md").write_text("| D2 | today | owner: add a reviewer | extra perspective | |")
     cfg = project(tmp_path)
-    for n in (1, 2):
-        freeze(tmp_path, cfg, "T1", n, "openai", "openai", "a" * 40, ["lens-spec"], decision="D2" if n == 2 else None)
+    first = freeze(tmp_path, cfg, "T1", 1, "openai", "openai", "a" * 40, ["lens-spec"])
+    text = change_text(first, dict(first, round=2))
+    (tmp_path / "decisions.md").write_text(f"| D2 | today | owner: {text} | confirm current roster | |")
+    freeze(tmp_path, cfg, "T1", 2, "openai", "openai", "a" * 40, ["lens-spec"], decision="D2")
     with pytest.raises(ValueError, match="used"):
         freeze(tmp_path, cfg, "T1", 3, "openai", "openai", "b" * 40, ["lens-spec"], decision="D2")
 
@@ -270,4 +274,3 @@ def test_write_failure_cleans_up(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         freeze(tmp_path, project(tmp_path), "T1", 1, "openai", "openai", "a" * 40, ["lens-spec"])
     assert not list((tmp_path / "assignments/T1").iterdir())
-
