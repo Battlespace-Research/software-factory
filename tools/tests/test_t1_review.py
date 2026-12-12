@@ -36,7 +36,7 @@ def test_guarded_commands_leave_files_and_refs_unchanged(setup, layout, tmp_path
     commands = [
         "work set-status FEA-1 --stage review --state done --next wait --note trial",
         "approve FEA-1 spec --rev 1 --approver Alice --quote yes --commit a",
-        "target start FEA-1 .", "target finish FEA-1 .", "gate FEA-1 --spot-check trial",
+        "target start FEA-1 .", "target finish FEA-1 .", "target check FEA-1 . --fix", "gate FEA-1 --spot-check trial",
     ]
     argv = [cmd.split() + ["--project", str(records / "sw-factory.yaml")] for cmd in commands]
     argv.append(["panel", "combine", str(work), "--task", "T1", "--round", "1"])

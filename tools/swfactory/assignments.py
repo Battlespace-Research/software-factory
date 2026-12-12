@@ -166,6 +166,17 @@ def contextual_role(work, cfg, artifact, role, host, author, fallback, decision=
     return resolve_role(profile_table(cfg, origin), role, origin, author, fallback)
 
 
+def same_revision(left, right):
+    """A complete target map is independent of the order of the targets."""
+    if left == right:
+        return True
+    if "@" not in left or "@" not in right:
+        return False
+    from swfactory.panel import parse_target_commits
+    a, b = parse_target_commits(left), parse_target_commits(right)
+    return len(a) == len(left.split(",")) and len(b) == len(right.split(",")) and a == b
+
+
 def code_identity(paths, item, *, bare=False):
     """Match the frozen representation. Explicit targets always require a complete map."""
     from swfactory.mergegate import format_target_commits
@@ -206,7 +217,8 @@ def _validate_identity(work, cfg, artifact, identity, revision):
 
 def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str, author: str | None,
            identity: str, roles: list[str], *, revision: int | None = None, decision: str | None = None,
-           ambiguous: bool = False, fresh: bool = False) -> dict:
+           ambiguous: bool = False, fresh: bool = False, rules: dict | None = None,
+           before_save=None) -> dict:
     """Save a document SHA-256 and integer revision, or a commit or formatted target commit map.
 
     Older rounds are immutable. Only a cited decision applies today's settings to older work.
@@ -235,6 +247,13 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
             row["change"] = dict(approval, effective_round=number, old=previous["roster"], new=roster)
         else:
             row["decision"] = approval
+    if rules is not None:
+        row["rules"] = rules
+    if all(role.startswith(("lens-", "doc-reviewer-")) for role in roles):
+        from swfactory.roster import validate_next
+        due, _ = validate_next(work, row)
+        if before_save:
+            before_save(work, row, due)
     row["digest"] = digest(row)
     directory.mkdir(parents=True, exist_ok=True)
     stream = tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False)
@@ -280,3 +299,11 @@ def preview(cfg, rules, host: str, author: str, track: str, number: int) -> dict
     return dict(host=host, author=author, track=track, round=number, verification=mode,
                 lead=policy["roles"]["author"]["resolved"], roles=assignments,
                 ready=mode != "required", proof=False)
+
+
+def current_policy(cfg, row):
+    """Earlier assignments retain defaults and peer bindings captured at first dispatch."""
+    if cfg.orchestration is None or row["policy"]["verification"] != cfg.orchestration["verification"]:
+        raise ValueError("verification changed during the assignment")
+    if any(members(row["policy"], role) != group for role, group in row["roster"].items()):
+        raise ValueError("saved roster does not match the frozen policy")

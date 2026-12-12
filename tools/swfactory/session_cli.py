@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+from contextlib import nullcontext
 import re
 import tempfile
 from pathlib import Path
 
-from swfactory.assignments import code_identity, latest
+from swfactory.assignments import code_identity, latest, current_policy, same_revision
+from swfactory import roster
 from swfactory.mergegate import GATE_FILE
 from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
@@ -128,24 +129,26 @@ def assignment(paths, item, key):
     row = latest(work, artifact)
     if not row or row["round"] != int(number):
         raise Refused("no current assignment for this round")
-    roster = row["roster"].get(role, [])
-    choices = [m for m in roster if m["id"] == reviewer and (number == "1" or m["rounds"] == "all")]
+    try:
+        current_policy(load_project_config(paths.records / PROJECT_CONFIG), row)
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
+    due, _ = roster.due(work, row)
+    choices = [m for m in due.get(role, []) if m["id"] == reviewer]
     if len(choices) != 1:
         raise Refused("no unique assignment for this reviewer and round")
     if artifact in ("spec", "plan"):
         if not role.startswith("doc-reviewer-"):
             raise Refused("expected a document reviewer")
         revision = _sha(work / f"{artifact}.md")
-        label = role
     else:
         if not role.startswith("lens-"):
             raise Refused("expected a code lens")
         revision = code_identity(paths, item, bare="@" not in row["identity"])
-        label = role.removeprefix("lens-")
-    if revision != row["identity"]:
+    if not same_revision(revision, row["identity"]):
         raise Refused("artifact has changed since this assignment was frozen")
-    suffix = "" if reviewer == "primary" else f"--{reviewer}"
-    output = _destination(work, f"{artifact}-r{number}-{label}{suffix}.md")
+    path = roster.report_path(work, row, role, reviewer)
+    output = _destination(work, path.name)
     attempts = work / "assignments" / artifact / f"r{number}" / f"{role}--{reviewer}"
     return dict(output=str(output), role=role, reviewer=choices[0], frozen=row, revision=revision,
                 attempt={p.name: _sha(p) for p in attempts.glob("attempt-*.json")})
@@ -164,21 +167,28 @@ def _resolved(binding, args):
                         "headless", "read-only", False)
 
 
-def _publish(source, output):
-    # A staging directory may be on another volume. Replace via a same-directory temporary file.
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
-        path = Path(stream.name)
-    try:
-        path.write_bytes(source.read_bytes())
-        os.replace(path, output)
-    finally:
-        path.unlink(missing_ok=True)
+def validate_request(args, work, row, due):
+    """A malformed request must not save an assignment, invalidate a prior vote or launch a provider."""
+    members = [member for member in due.get(args.role, []) if member["id"] == args.reviewer]
+    if len(members) != 1:
+        raise Refused("no unique assignment for this reviewer and round")
+    _resolved({"frozen": row, "reviewer": members[0]}, args)
+    name = roster.report_path(work, row, args.role, args.reviewer).name
+    if args.out.resolve() != _destination(work, name):
+        raise Refused("output differs from the assignment")
+    prompt = args.prompt.resolve()
+    if prompt.is_relative_to((work / "reviews").resolve()):
+        raise Refused("use an independent review brief")
+    if not prompt.is_file():
+        raise ValueError(f"cannot read the prompt file {prompt}")
 
 
 def role_run(args, paths, item, session, handler):
     if not args.artifact or not args.round:
         raise ValueError("supply --item, --artifact and --round for this assignment")
+    args.project = paths.records
+    if not re.fullmatch("[a-z][a-z0-9-]{0,31}", args.reviewer):
+        raise ValueError("expected --reviewer to be a lowercase reviewer ID")
     key = f"{args.artifact}:r{args.round}:{args.role}:{args.reviewer}"
     output = args.out.resolve()
 
@@ -187,14 +197,26 @@ def role_run(args, paths, item, session, handler):
         args.saved_role = _resolved(binding, args)
         return binding
 
-    with session.job(key, resolve, worker_ok=True, output=output) as job:
+    def check():
+        binding = resolve(key)
+        if binding["output"] != str(output):
+            raise Refused("output differs from the assignment")
+        return binding["frozen"]
+
+    with session.job(key, resolve, worker_ok=True, output=output) if session else nullcontext() as job:
+        with job.publish() if job else nullcontext():
+            row = check()
+            validate_request(args, item.path, row, roster.due(item.path, row)[0])
+            token = roster.begin_attempt(item.path, row, args.role, args.reviewer)
         with tempfile.TemporaryDirectory(prefix="sw-factory-") as stage:
             args.out = Path(stage) / output.name
             code = handler(args)
             if code:
                 return code
-            with job.publish():
-                _publish(args.out, output)
+            with job.publish() if job else nullcontext():
+                if check() != row:
+                    raise Refused("superseded assignment")
+                roster.finish_attempt(item.path, row, args.role, args.reviewer, token, args.out.read_bytes())
     print(f"wrote {output}")
     return 0
 
@@ -228,5 +250,5 @@ def observer_output(args):
         if not isinstance(raw, dict) or "orchestration" not in raw:
             continue
         cfg = load_project_config(paths.records / PROJECT_CONFIG)
-        if (cfg.orchestration or {}).get("ownership"):
+        if cfg.orchestration is not None:
             raise Refused("render observer prompts to an external staging folder")

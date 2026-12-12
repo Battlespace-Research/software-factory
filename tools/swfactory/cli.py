@@ -62,7 +62,7 @@ from swfactory.readiness import SKILL_FILE, SkillHost, check_readiness, find_ins
 from swfactory.reference import NONE, ReferenceError, none_section, reference_markers, reference_section
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
-from swfactory import session_cli
+from swfactory import session_cli, assignments, roster
 from swfactory.sessions import Refused, Session
 from swfactory.setup import SetupAnswers, SetupError, setup_project
 from swfactory.targets import (
@@ -279,6 +279,9 @@ def _reviewed_commit(work_dir: Path) -> str:
     """What a panel summary records as the commit under review: HEAD of the project, or in the beside layout
     each target's HEAD (the records repo's own HEAD is not product code)."""
     paths = project_from_option(work_dir)
+    if load_project_config(paths.records / PROJECT_CONFIG).orchestration is not None:
+        item = find_work_item(paths.records, work_dir.resolve().name)
+        return assignments.code_identity(paths, item)
     if paths.layout != "beside":
         return _head_commit(paths.records)
     item = find_work_item(paths.records, work_dir.resolve().name)
@@ -328,11 +331,61 @@ def _task_lenses(
                     f"REVIEW.md runs a lens of the {track} track only above a number of lines of code: "
                     "pass --start <the commit the change starts from>"
                 )
-            lines = code_lines(root, args.start, head or "HEAD", left_out)
+            end = parse_target_commits(head)["."] if head and "@" in head else head
+            lines = code_lines(root, args.start, end or "HEAD", left_out)
     run, off, whole = rule_lenses(lenses, rules, args.surface, args.last_task, lines)
     if not run:
         raise ValueError(f"no lens of the {track} track runs on this task ({', '.join(off)} are kept off by their rules)")
     return cfg, run, off, whole
+
+
+def _freeze(args, item, cfg):
+    if not args.artifact or not args.round:
+        raise ValueError("supply --artifact and --round for this assignment")
+    work = item.path
+
+    def validate(work, row, due):
+        if args.role_command == "run":
+            session_cli.validate_request(args, work, row, due)
+
+    if args.artifact in ("spec", "plan"):
+        raise Refused("document panels are not available yet")
+    if args.revision:
+        raise ValueError("--revision requires a document")
+    identity = _reviewed_commit(work)
+    _, lenses, _, _ = _task_lenses(args, work, identity)
+    roles = ["lens-" + lens for lens in lenses]
+    rules = dict(surface=args.surface, last_task=args.last_task, start=args.start)
+    return assignments.freeze(work, cfg, args.artifact, args.round, args.host, args.author,
+                              identity, roles, decision=args.decision, fresh=args.fresh, rules=rules, before_save=validate)
+
+
+def _cmd_freeze(args):
+    raise ValueError("role freeze requires orchestration")
+
+
+def _code_inputs(work, cfg, row):
+    assignments.current_policy(cfg, row)
+    rules = dict(surface=False, last_task=False, start=None)
+    rules.update(row.get("rules", {}))
+    review, names, off, _ = _task_lenses(argparse.Namespace(**rules), work, row["identity"])
+    return review.nit_cap, ["lens-" + n for n in names], off
+
+
+def _combine_review(args, cfg):
+    work = args.work_dir
+    row = assignments.read_round(work, args.task, args.round)
+    if args.fresh and not row.get("fresh"):
+        raise ValueError("fresh panel requires a frozen fresh round")
+    if (not assignments.same_revision(row["identity"], _reviewed_commit(work))
+            or args.commit and not assignments.same_revision(row["identity"], args.commit)):
+        raise ValueError("review target differs from the frozen assignment")
+    cap, roles, off = _code_inputs(work, cfg, row)
+    result, text = roster.aggregate(work, row, roles, nit_cap=cap, not_run=off)
+    path = roster.save(work, row, text)
+    _print_text(text)
+    _print_text(f"wrote {path}\n")
+    return _PANEL_EXIT[result.verdict]
 
 
 def _cmd_panel_lenses(args: argparse.Namespace) -> int:
@@ -343,7 +396,18 @@ def _cmd_panel_lenses(args: argparse.Namespace) -> int:
         return _print_problems([f"{work_dir} is not a folder"])
     try:
         cfg, lenses, off, whole = _task_lenses(args, work_dir)
-        run, carried = lenses_to_run(work_dir, args.task, args.round, lenses, args.fresh, cfg.nit_cap)
+        project = load_project_config(project_from_option(work_dir).records / PROJECT_CONFIG)
+        if project.orchestration is None:
+            run, carried = lenses_to_run(work_dir, args.task, args.round, lenses, args.fresh, cfg.nit_cap)
+        else:
+            row = assignments.latest(work_dir, args.task)
+            if row and row["round"] == args.round:
+                assignments.current_policy(project, row)
+                due, prior = roster.due(work_dir, row, fresh=args.fresh)
+                run = [role.removeprefix("lens-") for role in due]
+                carried = {role.removeprefix("lens-"): n for role, n in prior.items()}
+            else:
+                run, carried = lenses, {}
     except ConfigError as err:
         return _print_problems(err.problems)
     except (ValueError, OSError, GitError) as err:
@@ -362,6 +426,9 @@ def _cmd_panel_combine(args: argparse.Namespace) -> int:
     if not work_dir.is_dir():
         return _print_problems([f"{work_dir} is not a folder"])
     try:
+        project = load_project_config(project_from_option(work_dir).records / PROJECT_CONFIG)
+        if project.orchestration is not None:
+            return _combine_review(args, project)
         cfg, lenses, off, _ = _task_lenses(args, work_dir, args.commit)
         commit = args.commit if args.commit is not None else _reviewed_commit(work_dir)
         result = combine(work_dir, args.task, args.round, lenses, commit, cfg.nit_cap, fresh=args.fresh, not_run=off)
@@ -865,7 +932,22 @@ def build_parser() -> argparse.ArgumentParser:
             help="a project folder or sw-factory.yaml whose role overrides are applied",
         )
     run.add_argument("--prompt", required=True, type=Path, metavar="FILE", help="the prompt, sent on stdin")
-    run.add_argument("--round", type=int, metavar="N", help="the frozen review round")
+    freeze = role_commands.add_parser("freeze", help="save the review team before dispatch")
+    freeze.set_defaults(handler=_cmd_freeze)
+    freeze.add_argument("--host", required=True, choices=get_args(Vendor))
+    freeze.add_argument("--author", choices=get_args(Vendor))
+    freeze.add_argument("--project", type=Path)
+    freeze.add_argument("--item", required=True)
+    freeze.add_argument("--artifact", required=True)
+    for sub in (freeze, run):
+        sub.add_argument("--round", type=int, required=sub is freeze, metavar="N", help="the frozen review round")
+        if sub is freeze:
+            sub.add_argument("--decision")
+        sub.add_argument("--revision")
+        sub.add_argument("--surface", action="store_true")
+        sub.add_argument("--last-task", action="store_true")
+        sub.add_argument("--fresh", action="store_true")
+        sub.add_argument("--start")
     run.add_argument("--reviewer", default="primary", metavar="ID", help="reviewer ID (default primary)")
     run.add_argument("--out", required=True, type=Path, metavar="FILE", help="where the reviewer's text is written")
     run.add_argument("--schema", type=Path, metavar="FILE", help="a JSON schema for the reply (Codex only)")
@@ -1256,7 +1338,7 @@ def _dispatch(args, handler):
     if handler == _cmd_prompt_render:
         session_cli.observer_output(args)
     if (handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
-                    _cmd_role_run, _cmd_panel_combine, _cmd_gate) or (handler == _cmd_target_check and args.fix)):
+                    _cmd_role_run, _cmd_freeze, _cmd_panel_combine, _cmd_gate) or (handler == _cmd_target_check and args.fix)):
         project = args.work_dir if handler == _cmd_panel_combine else args.project
         try:
             paths = project_from_option(project)
@@ -1266,11 +1348,9 @@ def _dispatch(args, handler):
         raw = _read_yaml(paths.records / PROJECT_CONFIG)
         if isinstance(raw, dict) and "orchestration" in raw:
             cfg = load_project_config(paths.records / PROJECT_CONFIG)
-            if not cfg.orchestration["ownership"]:
-                raise ValueError("orchestration is preview-only until assignment dispatch is available")
             if handler == _cmd_panel_combine:
                 name = args.work_dir.resolve().name
-            elif handler == _cmd_role_run:
+            elif handler in (_cmd_role_run, _cmd_freeze):
                 if not args.item:
                     raise ValueError("supply --item for dispatch")
                 name = args.item
@@ -1279,15 +1359,31 @@ def _dispatch(args, handler):
             item = find_work_item(paths.records, name)
             if handler == _cmd_panel_combine and args.work_dir.resolve() != item.path.resolve():
                 raise Refused("expected the item folder")
-            session = Session(paths.records, item.id)
+            session = Session(paths.records, item.id) if cfg.orchestration["ownership"] else None
             if cfg.orchestration["verification"] == "required":
                 raise Refused("cannot verify this lead directly")
-            if handler == _cmd_role_run:
+            if handler in (_cmd_freeze, _cmd_role_run):
+                if session:
+                    session.check()
+                if not args.artifact or not args.round:
+                    raise ValueError("supply --artifact and --round for dispatch")
+                row = assignments.latest(item.path, args.artifact)
+                if handler == _cmd_freeze or not row or args.round > row["round"]:
+                    with session.mutation() if session else contextlib.nullcontext() as lead:
+                        if lead and assignments.APPS[args.host] != lead["host"]:
+                            raise Refused("the host must match the originating lead")
+                        row = _freeze(args, item, cfg)
+                    if handler == _cmd_freeze:
+                        print(json.dumps(row, indent=2))
+                        return 0
+                elif args.decision:
+                    raise ValueError("--decision requires a new round")
                 return session_cli.role_run(args, paths, item, session, handler)
-            if handler in (_cmd_gate, _cmd_panel_combine, _cmd_approve):
-                with session.mutation():
-                    raise Refused("full roster checks are pending")
-            with session.mutation():
+            if handler == _cmd_gate or (handler == _cmd_approve and args.artifact in ("spec", "plan")):
+                if session:
+                    session.check()
+                raise Refused("downstream review checks are pending")
+            with session.mutation() if session else contextlib.nullcontext():
                 return handler(args)
     return handler(args)
 

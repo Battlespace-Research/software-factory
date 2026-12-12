@@ -88,8 +88,8 @@ roles: {}
 github_mirror: false
 
 # Optional team profiles. Omit this entire section to retain the original workflow.
-# With ownership off this step permits preview only. With it on, approval, panel
-# combination and gates are unavailable until the roster checks are active.
+# Code panels support peers with or without ownership.
+# Document approvals and the merge gate require additional checks.
 # To coordinate handoffs on this machine, enable ownership and use session commands.
 # Replace the sample bindings with ones available in your installation.
 # orchestration:

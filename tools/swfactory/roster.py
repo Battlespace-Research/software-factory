@@ -1,0 +1,252 @@
+"""Opt-in review attempts and category aggregation, shared by code and documents."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import tempfile
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from swfactory.assignments import artifact_dir, latest, members, read_round
+from swfactory.panel import MAINTAINABILITY, PanelResult, _finding_table, render_panel_summary
+from swfactory.verdict import BLOCKING_SEVERITIES, DEFAULT_NIT_CAP, panel_path, read_review_file, review_path
+
+
+def _label(role: str, reviewer: str) -> str:
+    if not re.fullmatch(r"(?:lens-[a-z][a-z0-9_-]*|doc-reviewer-[ab])", role):
+        raise ValueError(f"invalid review category {role!r}")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", reviewer):
+        raise ValueError(f"invalid reviewer {reviewer!r}")
+    return role.removeprefix("lens-") + ("" if reviewer == "primary" else "--" + reviewer)
+
+
+def report_path(work: Path, row: dict, role: str, reviewer: str) -> Path:
+    path = review_path(work, row["artifact"], row["round"], _label(role, reviewer))
+    if not path.resolve().is_relative_to(work.resolve()):
+        raise ValueError("report outside work folder")
+    return path
+
+
+def _receipt(work, row, role, reviewer):
+    directory = artifact_dir(work, row["artifact"]) / "reports"
+    path = directory / f"r{row['round']}-{role}--{reviewer}.json"
+    if not path.resolve().is_relative_to(work.resolve()):
+        raise ValueError("receipt outside work folder")
+    return path
+
+
+def _replace(path: Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{uuid.uuid4().hex}.tmp")
+    try:
+        temp.write_bytes(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _binding(row, role, reviewer, token):
+    return dict(assignment=row["digest"], role=role, reviewer=reviewer, attempt=token)
+
+
+@contextmanager
+def _slot(work, row, role, reviewer):
+    path = report_path(work, row, role, reviewer)
+    receipt = _receipt(work, row, role, reviewer)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    lock = receipt.with_suffix(".lock")
+    lock.touch(exist_ok=False)
+    try:
+        run, _ = due(work, row)
+        if reviewer not in [m["id"] for m in run.get(role, [])]:
+            raise ValueError(f"{role}/{reviewer} is not due")
+        yield path, receipt
+    finally:
+        lock.unlink()
+
+
+def begin_attempt(work: Path, row: dict, role: str, reviewer: str) -> str:
+    """Invalidate credit before dispatch. Only finish_attempt may publish the staged bytes."""
+    with _slot(work, row, role, reviewer) as (path, receipt):
+        token = uuid.uuid4().hex
+        prior = [p for p in (receipt, path) if p.exists()]
+        if prior:
+            # Keep archived filenames usable on Windows. The receipt carries the prior attempt ID.
+            root = receipt.parent / "archive"
+            root.mkdir(exist_ok=True)
+            archive = Path(tempfile.mkdtemp(dir=root, prefix=""))
+            for source in prior:
+                source.rename(archive / source.name)
+        _replace(receipt, json.dumps(_binding(row, role, reviewer, token)).encode())
+        return token
+
+
+def finish_attempt(work: Path, row: dict, role: str, reviewer: str, token: str, output: bytes) -> Path:
+    """The caller checks authority, target, current policy and evidence before publishing."""
+    with _slot(work, row, role, reviewer) as (path, receipt):
+        binding = _binding(row, role, reviewer, token)
+        if json.loads(receipt.read_bytes()) != binding:
+            raise ValueError(f"superseded or duplicate attempt for {role}/{reviewer}")
+        _replace(path, output)
+        binding["output"] = hashlib.sha256(output).hexdigest()
+        _replace(receipt, json.dumps(binding).encode())
+        return path
+
+
+@dataclass
+class _History:
+    # An open vote can have zero named findings (missing report or bare CHANGES).
+    open: dict = field(default_factory=dict)
+    passed: dict = field(default_factory=dict)
+    carry: dict = field(default_factory=dict)
+    policy: dict = field(default_factory=dict)
+
+    def schedule(self, row, fresh=False):
+        roster = row["roster"]
+        for (role, name), (member, _) in self.open.items():
+            if member not in roster.get(role, []):
+                raise ValueError(f"unresolved review by {role}/{name} cannot be dropped or reassigned")
+        run, carried = {}, {}
+        labels = set()
+        for role, group in sorted(roster.items()):
+            if group != members(row["policy"], role):
+                raise ValueError(f"{role}: roster disagrees with frozen policy")
+            run[role] = []
+            for member in group:
+                key = role, member["id"]
+                label = _label(*key)
+                if label in labels or label == "panel":
+                    raise ValueError(f"duplicate or reserved review output {label}")
+                labels.add(label)
+                if member["rounds"] == "all" or self.passed.get(key) != member:
+                    run[role].append(member)
+            if role in self.carry and self.policy == row["policy"]:
+                carried[role] = self.carry[role]
+        if fresh or row.get("fresh") or row["artifact"] in ("spec", "plan") or len(carried) == len(run):
+            carried.clear()
+        return {k: v for k, v in run.items() if k not in carried}, carried
+
+
+def _credit(work, row, role, name, nit_cap):
+    path = report_path(work, row, role, name)
+    receipt = json.loads(_receipt(work, row, role, name).read_bytes())
+    if not isinstance(receipt, dict) or not receipt.get("attempt"):
+        raise ValueError("missing attempt")
+    binding = _binding(row, role, name, receipt["attempt"])
+    binding["output"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if receipt != binding:
+        raise ValueError("stale report or incorrect assignment")
+    if row["policy"].get("verification") in ("report", "required"):
+        from swfactory.evidence import accepted
+        if not accepted(work, row, role, name, receipt["attempt"], path):
+            raise ValueError("missing or rejected attempt evidence")
+    return read_review_file(path, role.removeprefix("lens-"), nit_cap), binding
+
+
+def _collect(work, row, history, nit_cap, fresh=False):
+    run, carried = history.schedule(row, fresh)
+    history.carry = dict(carried)
+    history.policy = row["policy"]
+    result = PanelResult("PASS", [], [], [], {}, row["identity"], carried={
+        role.removeprefix("lens-"): number for role, number in carried.items()
+    })
+    outcomes, other = [], []
+    for role, group in run.items():
+        advisory = role == "lens-" + MAINTAINABILITY
+        for member in group:
+            key = role, member["id"]
+            label = _label(*key)
+            history.passed.pop(key, None)
+            _, pending = history.open.setdefault(key, (member, {}))
+            try:
+                review, receipt = _credit(work, row, *key, nit_cap)
+                if len({f.id for f in review.findings}) != len(review.findings):
+                    raise ValueError("duplicate finding ID in one report")
+                if len({p.id for p in review.prior}) != len(review.prior):
+                    raise ValueError("duplicate earlier finding status")
+            except FileNotFoundError:
+                result.missing.append(label)
+                outcomes.append(f"- {label}: MISSING")
+                continue
+            except (OSError, ValueError) as err:
+                result.invalid[label] = str(err)
+                outcomes.append(f"- {label}: INVALID")
+                continue
+            outcomes.append(f"- {label}: {review.verdict} (attempt {receipt['attempt']}, SHA256 {receipt['output']})")
+            result.warnings.extend(f"{label}: {warning}" for warning in review.warnings)
+            for prior in review.prior:
+                if prior.status in ("fixed", "no longer applies"):
+                    pending.pop(prior.id, None)
+            for finding in review.findings:
+                if advisory:
+                    result.follow_ups.append((label, finding))
+                elif finding.severity in BLOCKING_SEVERITIES:
+                    pending[finding.id] = finding
+                else:
+                    other.append((label, finding))
+            if not advisory and (review.verdict == "CHANGES" or pending):
+                result.verdict = "CHANGES"
+                result.blocking.extend((label, finding) for finding in pending.values())
+            else:
+                history.open.pop(key)
+                history.passed[key] = member
+        if not any(key[0] == role for key in history.open):
+            history.carry[role] = row["round"]
+    if result.missing or result.invalid:
+        result.verdict = "INCOMPLETE"
+    return result, outcomes, other
+
+
+def _history(work, row, nit_cap=DEFAULT_NIT_CAP, *, candidate=False):
+    current = latest(work, row["artifact"])
+    if candidate:
+        if row["round"] != (current["round"] + 1 if current else 1):
+            raise ValueError("expected the next review round")
+    elif current != row:
+        raise ValueError("missing or superseded assignment")
+    history = _History()
+    for n in range(1, row["round"]):
+        _collect(work, read_round(work, row["artifact"], n), history, nit_cap)
+    return history
+
+
+def validate_next(work: Path, row: dict) -> tuple[dict, dict]:
+    """Check prior obligations before persisting a proposed assignment."""
+    return _history(work, row, candidate=True).schedule(row)
+
+
+def due(work: Path, row: dict, *, fresh=False) -> tuple[dict, dict]:
+    """Return roles with all reviewers due, and carried role -> source round."""
+    return _history(work, row).schedule(row, fresh)
+
+
+def aggregate(work: Path, row: dict, roles: list[str], *, nit_cap=DEFAULT_NIT_CAP,
+              not_run=None, fresh=False) -> tuple[PanelResult, str]:
+    """roles are derived from the track and rules, independently of the available files."""
+    try:
+        if not roles or set(roles) != set(row["roster"]):
+            raise ValueError("review categories differ from the required roster")
+        history = _history(work, row, nit_cap)
+        result, votes, other = _collect(work, row, history, nit_cap, fresh)
+    except (ValueError, OSError) as err:
+        result = PanelResult("INCOMPLETE", [], [], [], {"assignment": str(err)}, row["identity"])
+        votes, other = [], []
+    result.not_run = dict(not_run or {})
+    text = render_panel_summary(result)
+    if row["artifact"] in ("spec", "plan"):
+        text = text.replace("Commit: ", f"Revision: {row['revision']}\nDocument SHA256: ", 1)
+    lines = [text, f"Assignment SHA256: {row['digest']}", "", "## Votes", *votes]
+    if other:
+        lines.extend(["", "## Other findings", *_finding_table(other)])
+    return result, "\n".join(lines) + "\n"
+
+
+def save(work: Path, row: dict, summary: str) -> Path:
+    if latest(work, row["artifact"]) != row:
+        raise ValueError("superseded assignment")
+    path = panel_path(work, row["artifact"], row["round"])
+    _replace(path, summary.encode())
+    return path

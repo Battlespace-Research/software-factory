@@ -472,7 +472,7 @@ def test_all_mutations_refuse_without_current_lead(records, project, owned, stal
     commands = [
         "work set-status FEA-1 --stage review --state done --next wait --note test",
         "approve FEA-1 plan --rev 1 --approver Name --commit abc --quote test",
-        "target start FEA-1 .", "target finish FEA-1 .",
+        "target start FEA-1 .", "target finish FEA-1 .", "target check FEA-1 . --fix",
         "gate FEA-1 --spot-check test",
         "role run lens-correctness --item FEA-1 --artifact T1 --round 1 --host openai --prompt input --out invalid",
     ]
@@ -554,7 +554,9 @@ def test_cli_worker_redirect_and_stale_publication(records, project, owned, monk
     assert output.read_text() == "current"
     output.write_text("newer")
     assert invoke(output) == 1
-    assert output.read_text() == "newer" and not session.status()["jobs"]
+    assert not output.exists() and not session.status()["jobs"]
+    archive = project / "assignments/spec/reports/archive"
+    assert any(p.read_text() == "newer" for p in archive.rglob(output.name))
     identify(monkeypatch, lead)
     assert cli.main(["session", "unregister", "FEA-1", "--worker", "helper", *project_args]) == 0
 
