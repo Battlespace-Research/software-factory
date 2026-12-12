@@ -62,7 +62,7 @@ from swfactory.readiness import SKILL_FILE, SkillHost, check_readiness, find_ins
 from swfactory.reference import NONE, ReferenceError, none_section, reference_markers, reference_section
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
-from swfactory import session_cli, assignments, roster
+from swfactory import assessment_cli, assignments, roster, session_cli
 from swfactory.sessions import Refused, Session
 from swfactory.setup import SetupAnswers, SetupError, setup_project
 from swfactory.targets import (
@@ -79,7 +79,8 @@ from swfactory.locate import ProjectPaths, find_project
 from swfactory.tracks import TRACK_PREFIX, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
-COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target", "session"}
+COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target",
+                      "session", "assessment"}
 
 # Exit codes of ``sw-factory role run`` besides 0 (done) and 1 (the run failed; retry with --fallback).
 EXIT_USAGE = 2
@@ -952,6 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
     session_cli.add_commands(commands)
+    assessment_cli.add_commands(commands)
     config = commands.add_parser("config", help="inspect and validate factory configuration")
     config_commands = config.add_subparsers(dest="config_command", metavar="<subcommand>")
     check = config_commands.add_parser(

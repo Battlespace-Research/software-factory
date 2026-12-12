@@ -74,6 +74,29 @@ Follow the tdd skill.
 2. Paste its output in your reply, at least the totals it printed, as the verification-before-completion skill says. Copy the totals from that output, not from memory: the owner takes them as evidence.
 3. Commit everything, so the tracked tree is clean. Run `sw-factory work set-status <ID> --stage build --state "<task> under review" --next "<task>: review round <N> (review-panel)" --note "<task>: verify.quick passed: <the totals it printed>"`, commit it, and take `<head>` from `git rev-parse HEAD`. Nothing is committed again until the round is recorded, so on a resume `<head>` is still HEAD.
 
+### If a quick check or tester acceptance check fails
+
+When `orchestration.failure_review` is configured, the lead requests an independent
+assessment for every failed attempt, including checks in fix rounds and section 6.
+Preserve the original exit code and the full output in a separate file for each
+attempt under the work item. Name each failed test or stage with a separate
+`--failed`. Use the saved implementing task, its actual session, and the tested
+commits. Before the first review, supply the implementer's vendor with `--author`
+and name the log `<task>-quick-<attempt>.log`. If attribution is unclear, preserve
+the log and obtain an owner decision before dispatch. Record it in decisions.md
+and include its ID with `--decision`. A registered tester returns the log to the lead.
+
+```console
+sw-factory assessment request FEA-1 --task T1 --kind quick --attempt 1 --result sw-factory/work/FEA-1-sample/reviews/T1-quick-1.log --exit-code 1 --failed test_a --implementer-session SESSION --author openai
+sw-factory assessment run FEA-1 --task T1 --kind quick --attempt 1
+sw-factory assessment record FEA-1 --task T1 --kind quick --attempt 1 --input FILE
+```
+
+Use the exact `input` path returned by the run. For a tester failure substitute
+`acceptance` for `quick` throughout, using the matching log. A missing, stale or
+refused answer stays pending. Preserve the original failure and follow the existing
+retry and approval rules. Include pending work in the handoff.
+
 ## 4. Review round `<N>`
 
 Hand the round to the review-panel skill with `<ID>`, `<task>`, `<N>`, `<start>`, `<head>` and `<author>`: your own `<vendor>`, unless the task's latest code commit was made on the other host (its `Factory-Model` trailer names a model that `sw-factory role resolve implementer --host <the other vendor> --project .` prints, with or without `--fallback`); then that vendor. **Change nothing in the working tree while the lenses run**: they read it. The panel skill commits the round and reports its verdict.

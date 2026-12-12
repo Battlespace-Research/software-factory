@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from swfactory.assignments import artifact_dir, digest, latest
+from swfactory.assignments import active_assignment, artifact_dir, digest
 from swfactory.roles import profile_table
 from swfactory.sessions import record_lock
 
@@ -132,6 +132,9 @@ def context(row: dict, role: str, reviewer: str, token: str, output: Path, *,
     if not _text(session) or not _text(token) or type(fallback) is not bool:
         raise ValueError("missing session or attempt token, or invalid fallback")
     member = next((entry for entry in row["roster"].get(role, []) if entry["id"] == reviewer), None)
+    if not member and re.fullmatch("assessment-[0-9a-f]{20}", reviewer):
+        from swfactory.assessments import evidence_member
+        member = evidence_member(row, role, reviewer, output)
     if not member or (fallback and reviewer != "primary"):
         raise ValueError("unknown assignment or no configured fallback")
     primary = {key: member[key] for key in ("model", "effort")}
@@ -148,7 +151,8 @@ def context(row: dict, role: str, reviewer: str, token: str, output: Path, *,
 def _folder(work, ctx):
     role, reviewer, number = ctx["role"], ctx["reviewer"], ctx["round"]
     if (not re.fullmatch("[a-z][a-z0-9_-]*", role) or not re.fullmatch("[a-z][a-z0-9-]{0,31}", reviewer)
-            or type(number) is not int or number < 1):
+            or type(number) is not int or number < 0
+            or (number == 0 and not re.fullmatch("assessment-[0-9a-f]{20}", reviewer))):
         raise ValueError("invalid evidence assignment")
     path = artifact_dir(work, ctx["artifact"]) / f"r{number}" / f"{role}--{reviewer}"
     if not path.resolve().is_relative_to(work.resolve()):
@@ -157,7 +161,7 @@ def _folder(work, ctx):
 
 
 def _binding(work, ctx):
-    row = latest(work, ctx["artifact"])
+    row = active_assignment(work, ctx["artifact"])
     if not row:
         raise ValueError("missing assignment")
     path = Path(ctx["output"]).resolve()

@@ -138,6 +138,19 @@ A Feature runs the same task loop, with more planning before it and an independe
 
 **While reviewers or the tester run, do not edit the project's files yourself:** they read the working tree as it is. The factory holds back its own edits too.
 
+### When a check fails
+
+A project can set `orchestration.failure_review` to a read-only role on the other
+vendor, such as `lens-correctness`. The lead preserves the failed log and asks a
+fresh reviewer to explain what failed and what to check next. This applies to quick
+checks, the tester's acceptance checks and full verification, including milestones.
+The author is the person or agent who implemented the task, even after handoff.
+
+Use `sw-factory assessment pending FEA-1` to see what still needs an answer.
+The [reference](reference.md#independent-failure-assessment) shows how to request,
+run and save a review. The original failure stays in force. Existing rules govern
+retries and approvals.
+
 ## 8. Where files live
 
 | Where | What |

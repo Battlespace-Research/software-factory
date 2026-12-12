@@ -30,6 +30,16 @@ when transferring control. If a lead crashes, confirm with the owner that the af
 are stopped. Only then run `sw-factory session recover ID --expected-run RUN --owner-confirmed --drained --note "Reason"`
 against that specific run. Acquire again using a new run ID. Never assume a stale owner has expired.
 
+## Independent assessment on either host
+
+With `orchestration.failure_review` configured, use `sw-factory assessment pending ID`
+when resuming and before handoff. Include open assessments and log locations in
+progress.md. The lead follows the task-loop procedure after failed quick and tester
+checks, and the merge-gate procedure after failed full verification, including an
+Epic milestone. Only use a fresh read-only reviewer from the other vendor relative
+to the saved implementer. Pause if attribution, independence or evidence is missing.
+Do not edit the answer, grant a retry or change an approval on its strength.
+
 ## Names used below
 
 | Name | Meaning |

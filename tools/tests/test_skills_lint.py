@@ -273,3 +273,36 @@ def test_used_skills_needs_exactly_one_line():
     assert used_skills("x\nUses skills: grilling, `research`\n") == {"grilling", "research"}
     with pytest.raises(AssertionError):
         used_skills("no such line\n")
+
+
+def test_failure_review_example_loads_and_documented_commands_parse(tmp_path):
+    from swfactory.config import load_project_config
+
+    guide = factory_home() / "docs/guide"
+    text = read(guide / "reference.md").split("## Independent failure assessment", 1)[-1]
+    example = re.search(r"```yaml\n(.*?)\n```", text, re.DOTALL)
+    assert example, "include a complete project example"
+    path = tmp_path / "sw-factory.yaml"
+    path.write_text(example[1], encoding="utf-8")
+    settings = load_project_config(path).orchestration
+    assert settings["failure_review"] == "lens-correctness" and settings["verification"] == "report"
+    parser = build_parser()
+    actions, kinds = set(), set()
+    sources = [guide / "reference.md", guide / "using-the-factory.md",
+               factory_home() / "docs/specs/2026-12-12-multi-model-orchestration-design.md"]
+    sources.extend(skills_dir() / skill / "SKILL.md" for skill in ("task-loop", "orchestrate", "merge-gate"))
+    for source in sources:
+        commands = [cmd for cmd in factory_calls(read(source)) if cmd.startswith("sw-factory assessment ")]
+        assert commands, f"missing assessment workflow in {source.name}"
+        for cmd in commands:
+            args = parser.parse_args(shlex.split(cmd)[1:])
+            actions.add(args.action)
+            if args.action == "request":
+                kinds.add(args.kind)
+                assert args.failed and args.exit_code != 0
+                if args.kind == "quick":
+                    assert args.author in ("openai", "claude")
+                if args.kind == "full":
+                    assert args.assignment_task and args.task.startswith("gate")
+    assert actions == {"request", "run", "record", "pending"}
+    assert kinds == {"quick", "acceptance", "full"}

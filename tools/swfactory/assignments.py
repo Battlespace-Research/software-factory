@@ -30,7 +30,7 @@ def artifact_dir(work: Path, artifact: str) -> Path:
 
 
 def read_round(work: Path, artifact: str, number: int) -> dict:
-    path = artifact_dir(work, artifact) / f"r{number}.json"
+    path = artifact_dir(work, artifact) / ("implementation.json" if number == 0 else f"r{number}.json")
     row = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(row, dict) or row.get("version") != 1 or row.get("artifact") != artifact
             or row.get("round") != number or row.get("item") != work.name
@@ -43,6 +43,14 @@ def latest(work: Path, artifact: str) -> dict | None:
     files = artifact_dir(work, artifact).glob("r*.json")
     number = max((int(p.stem[1:]) for p in files if re.fullmatch(r"r[1-9][0-9]*", p.stem)), default=0)
     return read_round(work, artifact, number) if number else None
+
+
+def active_assignment(work: Path, artifact: str) -> dict | None:
+    """The latest review or, before round one, a saved implementation with no panel votes."""
+    row = latest(work, artifact)
+    if row is None and (artifact_dir(work, artifact) / "implementation.json").exists():
+        return read_round(work, artifact, 0)
+    return row
 
 
 def team(cfg: ProjectConfig, host: str, author: str) -> dict:
@@ -84,16 +92,17 @@ def _decision(work: Path, cfg: ProjectConfig, ref: str) -> dict:
     return dict(id=ref, approver=approvers[0], reason=reason, decision=decision)
 
 
-def recover_author(work: Path, cfg: ProjectConfig, artifact: str) -> tuple[str | None, bool]:
+def recover_author(work: Path, cfg: ProjectConfig, artifact: str, *,
+                   current_log: Path | None = None) -> tuple[str | None, bool]:
     """Return the vendor and whether evidence of earlier work needs an owner decision."""
-    saved = latest(work, artifact)
+    saved = active_assignment(work, artifact)
     if saved:
         return saved["author"], False
     docs = artifact in ("spec", "plan")
     role = "author" if docs else "implementer"
     item = work.name.split("-", 2)
     tag = "-".join(item[:2]) + ("" if docs else "/" + artifact)
-    old = any((work / "reviews").glob(f"{artifact}-*"))
+    old = any(p != current_log for p in (work / "reviews").glob(f"{artifact}-*"))
     repos = {work}
     if not docs and cfg.layout == "beside":
         project = find_project(work)
@@ -126,12 +135,12 @@ def recover_author(work: Path, cfg: ProjectConfig, artifact: str) -> tuple[str |
     return None, True
 
 
-def _attribution(work, cfg, artifact, author, previous, decision, ambiguous=False):
+def _attribution(work, cfg, artifact, author, previous, decision, ambiguous=False, *, current_log=None):
     if previous:
         if author and previous["author"] != author:
             raise ValueError("author conflicts with frozen assignment")
         return previous["author"], previous["policy"]["origin"]
-    inferred, mixed = recover_author(work, cfg, artifact)
+    inferred, mixed = recover_author(work, cfg, artifact, current_log=current_log)
     if inferred and author and author != inferred:
         raise ValueError("author conflicts with recorded attribution")
     author = inferred or author
@@ -147,9 +156,20 @@ def _attribution(work, cfg, artifact, author, previous, decision, ambiguous=Fals
     return author, inferred
 
 
+def implementation(work, cfg, artifact, commits, author, decision, current_log):
+    """Prepare attribution for a failed quick run before the first review, without consuming round one."""
+    author, origin = _attribution(work, cfg, artifact, author, None, decision, current_log=current_log)
+    row = dict(version=1, item=work.name, artifact=artifact, round=0, identity=commits, revision=None,
+               author=author, policy=team(cfg, origin or author, author), roster={})
+    if decision:
+        row["attribution"] = _decision(work, cfg, decision)
+    row["digest"] = digest(row)
+    return row
+
+
 def contextual_role(work, cfg, artifact, role, host, author, fallback, decision=None) -> ResolvedRole:
     """Resolve a reviewer without writing the decision or making an assignment."""
-    saved = latest(work, artifact)
+    saved = active_assignment(work, artifact)
     if decision:
         _decision(work, cfg, decision)
     author, origin = _attribution(work, cfg, artifact, author, saved, decision)
@@ -227,7 +247,7 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
         raise ValueError("an opted-in project, round, roles and artifact identity are required")
     _validate_identity(work, cfg, artifact, identity, revision)
     directory = artifact_dir(work, artifact)
-    previous = latest(work, artifact)
+    previous = active_assignment(work, artifact)
     if number != (previous["round"] + 1 if previous else 1):
         raise ValueError("expected the next round")
     author, origin = _attribution(work, cfg, artifact, author, previous, decision, ambiguous)
@@ -236,7 +256,8 @@ def freeze(work: Path, cfg: ProjectConfig, artifact: str, number: int, host: str
     row = dict(version=1, item=work.name, artifact=artifact, round=number, identity=identity,
                revision=revision, fresh=fresh, author=author, policy=policy, roster=roster)
     if decision:
-        earlier = [read_round(work, artifact, n) for n in range(1, number)]
+        first = 0 if (directory / "implementation.json").exists() else 1
+        earlier = [read_round(work, artifact, n) for n in range(first, number)]
         if any(old.get(field, {}).get("id") == decision for old in earlier
                for field in ("attribution", "change", "decision")):
             raise ValueError("decision already used for this artifact")
