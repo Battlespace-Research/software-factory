@@ -14,13 +14,23 @@ def marker_path(pending: Path) -> Path:
     return pending.with_suffix(".recovery.json")
 
 
-def _read_marker(path, request):
+def _read_marker(path):
     marker = json.loads(path.read_bytes())
     if not isinstance(marker, dict) or marker.pop("digest", None) != digest(marker):
         raise Refused("invalid replacement record")
-    if marker.get("request") != request:
-        raise Refused("resume with the original lead, assignment, token and reviewer session")
     return marker
+
+
+def unfinished(pending, current):
+    """The receipt is authoritative if the process exited just before marker removal."""
+    path = marker_path(pending)
+    if not path.exists():
+        return False
+    marker = _read_marker(path)
+    if current and marker["request"]["old"] == current:
+        return True
+    path.unlink()
+    return False
 
 
 def replace(work, binding, pending, token, identity, metadata, lead, *, validate, claim):
@@ -39,7 +49,9 @@ def replace(work, binding, pending, token, identity, metadata, lead, *, validate
         if not token or previous["attempt"] != token or "output" in previous:
             raise Refused("expected the pending command token")
         if path.exists():
-            marker = _read_marker(path, request)
+            marker = _read_marker(path)
+            if marker.get("request") != request:
+                raise Refused("resume with the original lead, assignment, token and reviewer session")
         else:
             if pending.exists():
                 raise Refused("cannot replace a native attempt")

@@ -318,6 +318,9 @@ def test_recovery_guidance(capsys):
         for required in ("--replace-stopped-command", "report mode", "ownership off", "original lead",
                          "confirm", "stopped", "reviewer", "--phase start", "same token"):
             assert required in normalized
+        if "sw-factory role evidence FEA-9" in text:
+            assert "receipt already shows the new token" in normalized
+            assert "--phase finish" in normalized
 
 
 def test_changed_code_commit(git_repo, tmp_path, monkeypatch):
@@ -378,3 +381,23 @@ def test_interrupted_receipt_publication(case, monkeypatch, retry):
     assert read(case.receipt)["attempt"] == read(case.pending)["token"]
     case.output.write_bytes(PASS)
     assert case.host("finish") == 0 and case.combine() == 0
+
+
+def test_completed_replacement_cannot_block_fresh_start(case, monkeypatch):
+    token = case.stop()
+    publish = roster._replace
+
+    def after_receipt(path, data):
+        publish(path, data)
+        if path == case.receipt:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as mp:
+        mp.setattr(roster, "_replace", after_receipt)
+        with pytest.raises(KeyboardInterrupt):
+            replace(case, token)
+    assert replace(case, token) != 0
+    assert case.host("finish", "--failed") == 0
+    assert case.host("start", session="fresh") == 0
+    assert len(attempts(case)) == 3 and read(case.pending)["session"] == "fresh"
+    assert case.combine() == 2

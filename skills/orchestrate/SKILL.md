@@ -121,8 +121,10 @@ assignment and a separate reviewer session.
 sw-factory role evidence FEA-9 --assignment spec:r1:doc-reviewer-b:second --phase start --session independent --replace-stopped-command <token>
 ```
 
-If interrupted, retry with the same token, lead, reviewer session and arguments.
-After a successful start, use the usual host finish for that reviewer. The
+If interrupted before the handoff completes, retry with the same token,
+lead, reviewer session and arguments. If the receipt already shows the new token
+from the host reservation, the handoff has completed. Continue with
+`--phase finish` for that same reviewer session. Do not reuse the old token. The
 original command is recorded as failed. Only the replacement can submit
 a result. This option cannot replace a host attempt or a tester, cannot
 be used on finish or with `--failed`, and cannot change the reviewed work.

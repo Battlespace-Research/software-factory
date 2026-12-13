@@ -493,7 +493,7 @@ def native_evidence(args, paths=None, item=None, lead=None):
                 work, binding, pending, replace, identity, meta, observed, validate=validate,
                 claim=lambda: claim_native_session(work, row, role, name, args.session))
         elif args.phase == "start":
-            if review_recovery.marker_path(pending).exists() and current:
+            if review_recovery.unfinished(pending, current):
                 raise Refused(f"resume the interrupted replacement for {current} or retry the command")
             if args.failed:
                 raise ValueError("--failed requires --phase finish")
