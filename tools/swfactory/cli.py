@@ -37,7 +37,7 @@ from swfactory.config import (
     load_skills_registry,
 )
 from swfactory.gitutil import GitError
-from swfactory.mergegate import run_gate, run_gate_beside, write_gate_report
+from swfactory.mergegate import finish_verification, run_gate, run_gate_beside, write_gate_report
 from swfactory.panel import (
     code_lines,
     combine,
@@ -682,11 +682,24 @@ def _cmd_efficiency(args: argparse.Namespace) -> int:
 
 
 def _cmd_gate(args: argparse.Namespace) -> int:
+    from swfactory.full_verification import RECEIPT
+    from swfactory.sessions import record_lock
+
+    if args.reuse_full and (args.no_verify or args.verified_by is not None
+                            or args.verified_at is not None or args.milestone is not None):
+        return _print_problems(["--reuse-full requires a final full gate without manual citation"])
+    paths = project_from_option(args.project)
+    item = find_work_item(paths.records, args.id)
+    with record_lock(item.path, item.path / RECEIPT):
+        return _locked_gate(args, paths, item)
+
+
+def _locked_gate(args, paths, item):
+    from swfactory.full_verification import Evidence, retire
+
     try:
-        paths = project_from_option(args.project)
         root = paths.records
         cfg = load_project_config(root / PROJECT_CONFIG)
-        item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
         if cfg.orchestration is not None:
             check = _reviewed_task(args, paths, item)
@@ -716,7 +729,14 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             from swfactory.gate_capture import FailedChecks
             failures = FailedChecks(paths, item, milestone=args.milestone)
             options["capture"] = failures.collect
-        if cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed):
+        target_gate = cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed)
+        evidence = Evidence(paths, item, cfg, target_gate=target_gate) if args.reuse_full else None
+        if evidence is not None:
+            evidence.lookup()
+            options["evidence"] = evidence
+        if not args.no_verify and not verified and (evidence is None or evidence.original is None):
+            retire(item.path)
+        if target_gate:
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
             report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
@@ -733,6 +753,8 @@ def _cmd_gate(args: argparse.Namespace) -> int:
                     report.exception = check.exception
                 owner = args.gate_job.session if hasattr(args, "gate_job") else None
                 session_cli.record_lead(paths, item, args, owner, "gate_publish")
+            if evidence is not None:
+                finish_verification(report, evidence)
             path = write_gate_report(item.path, report)
             if failures:
                 failures.publish()
@@ -1267,6 +1289,8 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--accept-unresolved", metavar="DECISION", help=EXCEPTION_HELP)
     gate.add_argument("--milestone", type=int, metavar="N",
                       help="capture failed Epic milestone verification as gate-mN (default final gate)")
+    gate.add_argument("--reuse-full", action="store_true",
+                      help="reuse a matching full run with efficiency.environment configured, else run fresh")
     gate.add_argument("--no-verify", action="store_true", help="skip the full verify command (reported as skipped)")
     gate.add_argument(
         "--verified-by",
