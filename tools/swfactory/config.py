@@ -408,6 +408,7 @@ class ProjectConfig:
     sandbox_check: bool = True
     warnings: list[str] = field(default_factory=list)  # departures from the factory's defaults; never refuse
     orchestration: dict | None = None
+    efficiency_environment: dict[str, str] | None = None
 
 
 APPS = {"openai": "codex", "claude": "claude"}
@@ -702,6 +703,14 @@ def load_project_config(path: Path) -> ProjectConfig:
         problems.append(f"{file}: review.sandbox_check must be true or false")
     targets = _build_targets(file, get(data, "targets", {}), problems)
 
+    # Optional evidence reuse must never make a normal full run unavailable.
+    efficiency = data.get("efficiency")
+    labels = efficiency.get("environment") if isinstance(efficiency, dict) else None
+    if not isinstance(labels, dict) or not labels or not all(
+        _is_str(key) and _is_str(value) for key, value in labels.items()
+    ):
+        labels = None
+
     if problems:
         raise ConfigError(problems)
     cfg = ProjectConfig(
@@ -724,6 +733,7 @@ def load_project_config(path: Path) -> ProjectConfig:
         product_root=product_root,
         branch_prefix=branch_prefix,
         targets=targets,
+        efficiency_environment=labels,
         sandbox_check=sandbox_check,
         warnings=warnings,
     )
