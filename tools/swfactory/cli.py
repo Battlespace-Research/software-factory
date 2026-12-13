@@ -37,7 +37,7 @@ from swfactory.config import (
     load_skills_registry,
 )
 from swfactory.gitutil import GitError
-from swfactory.mergegate import run_gate, run_gate_beside, write_gate_report
+from swfactory.mergegate import finish_verification, run_gate, run_gate_beside, write_gate_report
 from swfactory.panel import (
     code_lines,
     combine,
@@ -81,6 +81,7 @@ from swfactory.tracks import TRACK_PREFIX, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
 COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target",
+                      "efficiency",
                       "session", "assessment"}
 
 # Exit codes of ``sw-factory role run`` besides 0 (done) and 1 (the run failed; retry with --fallback).
@@ -666,12 +667,39 @@ def _reviewed_task(args, paths, item):
         raise Refused(f"gate needs a current task panel: {err}") from err
 
 
+def _cmd_efficiency(args: argparse.Namespace) -> int:
+    paths = project_from_option(args.project)
+    if args.operation == "plan":
+        from swfactory.efficiency import plan
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        item = find_work_item(paths.records, args.id)
+        result = plan(paths, cfg, item, json.loads(args.input.read_text(encoding="utf-8-sig")))
+    else:
+        from swfactory.findings import summarize
+        result = summarize(load_review_md(paths.records / "REVIEW.md"), args.sources)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
+    from swfactory.full_verification import RECEIPT
+    from swfactory.sessions import record_lock
+
+    if args.reuse_full and (args.no_verify or args.verified_by is not None
+                            or args.verified_at is not None or args.milestone is not None):
+        return _print_problems(["--reuse-full requires a final full gate without manual citation"])
+    paths = project_from_option(args.project)
+    item = find_work_item(paths.records, args.id)
+    with record_lock(item.path, item.path / RECEIPT):
+        return _locked_gate(args, paths, item)
+
+
+def _locked_gate(args, paths, item):
+    from swfactory.full_verification import Evidence
+
     try:
-        paths = project_from_option(args.project)
         root = paths.records
         cfg = load_project_config(root / PROJECT_CONFIG)
-        item = find_work_item(root, args.id)
         reviewed = args.reviewed_commit
         if cfg.orchestration is not None:
             check = _reviewed_task(args, paths, item)
@@ -701,7 +729,19 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             from swfactory.gate_capture import FailedChecks
             failures = FailedChecks(paths, item, milestone=args.milestone)
             options["capture"] = failures.collect
-        if cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed):
+        target_gate = cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed)
+        def guard_retirement():
+            if hasattr(args, "gate_job"):
+                return args.gate_job.publish()
+            if cfg.orchestration is not None:
+                session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
+            return contextlib.nullcontext()
+
+        evidence = Evidence(paths, item, cfg, target_gate=target_gate, enabled=args.reuse_full, guard=guard_retirement)
+        if args.reuse_full:
+            evidence.lookup()
+        options["evidence"] = evidence
+        if target_gate:
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
             report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
@@ -718,6 +758,8 @@ def _cmd_gate(args: argparse.Namespace) -> int:
                     report.exception = check.exception
                 owner = args.gate_job.session if hasattr(args, "gate_job") else None
                 session_cli.record_lead(paths, item, args, owner, "gate_publish")
+            if args.reuse_full:
+                finish_verification(report, evidence)
             path = write_gate_report(item.path, report)
             if failures:
                 failures.publish()
@@ -972,6 +1014,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     session_cli.add_commands(commands)
     assessment_cli.add_commands(commands)
+    efficiency = commands.add_parser("efficiency", help="select tests or consolidate a group's review findings")
+    operations = efficiency.add_subparsers(dest="operation", required=True)
+    selection = operations.add_parser("plan", help="print a read-only test selection for one group")
+    selection.add_argument("id")
+    selection.add_argument("--input", required=True, type=Path, metavar="FILE")
+    findings = operations.add_parser("findings", help="group raw review reports without changing verdicts")
+    findings.add_argument("sources", nargs="+", metavar="LENS=FILE")
+    for operation in (selection, findings):
+        operation.add_argument("--project", type=Path)
+        operation.set_defaults(handler=_cmd_efficiency)
+
     config = commands.add_parser("config", help="inspect and validate factory configuration")
     config_commands = config.add_subparsers(dest="config_command", metavar="<subcommand>")
     check = config_commands.add_parser(
@@ -1241,6 +1294,8 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--accept-unresolved", metavar="DECISION", help=EXCEPTION_HELP)
     gate.add_argument("--milestone", type=int, metavar="N",
                       help="capture failed Epic milestone verification as gate-mN (default final gate)")
+    gate.add_argument("--reuse-full", action="store_true",
+                      help="reuse a matching full run with efficiency.environment configured, else run fresh")
     gate.add_argument("--no-verify", action="store_true", help="skip the full verify command (reported as skipped)")
     gate.add_argument(
         "--verified-by",

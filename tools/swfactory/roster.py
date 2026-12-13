@@ -234,6 +234,11 @@ def _reconcile(pending, review):
     pending.update((f.id, f) for f in review.findings if f.severity in BLOCKING_SEVERITIES)
 
 
+def is_advisory(role: str) -> bool:
+    """One authority rule for panel decisions and their read-only presentation."""
+    return role == "lens-" + MAINTAINABILITY
+
+
 def _collect(work, row, history, nit_cap, fresh=False):
     run, carried = history.schedule(row, fresh)
     history.carry = dict(carried)
@@ -243,7 +248,7 @@ def _collect(work, row, history, nit_cap, fresh=False):
     })
     outcomes, other = [], []
     for role, group in run.items():
-        advisory = role == "lens-" + MAINTAINABILITY
+        advisory = is_advisory(role)
         for member in group:
             key = role, member["id"]
             label = _label(*key)
