@@ -81,6 +81,7 @@ from swfactory.tracks import TRACK_PREFIX, track_for_id
 from swfactory.workitems import Status, WorkItem, create_work_item, find_work_item, read_status, write_status
 
 COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target",
+                      "efficiency",
                       "session", "assessment"}
 
 # Exit codes of ``sw-factory role run`` besides 0 (done) and 1 (the run failed; retry with --fallback).
@@ -666,6 +667,20 @@ def _reviewed_task(args, paths, item):
         raise Refused(f"gate needs a current task panel: {err}") from err
 
 
+def _cmd_efficiency(args: argparse.Namespace) -> int:
+    paths = project_from_option(args.project)
+    if args.operation == "plan":
+        from swfactory.efficiency import plan
+        cfg = load_project_config(paths.records / PROJECT_CONFIG)
+        item = find_work_item(paths.records, args.id)
+        result = plan(paths, cfg, item, json.loads(args.input.read_text(encoding="utf-8-sig")))
+    else:
+        from swfactory.findings import summarize
+        result = summarize(load_review_md(paths.records / "REVIEW.md"), args.sources)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def _cmd_gate(args: argparse.Namespace) -> int:
     try:
         paths = project_from_option(args.project)
@@ -972,6 +987,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     session_cli.add_commands(commands)
     assessment_cli.add_commands(commands)
+    efficiency = commands.add_parser("efficiency", help="select tests or consolidate a group's review findings")
+    operations = efficiency.add_subparsers(dest="operation", required=True)
+    selection = operations.add_parser("plan", help="print a read-only test selection for one group")
+    selection.add_argument("id")
+    selection.add_argument("--input", required=True, type=Path, metavar="FILE")
+    findings = operations.add_parser("findings", help="group raw review reports without changing verdicts")
+    findings.add_argument("sources", nargs="+", metavar="LENS=FILE")
+    for operation in (selection, findings):
+        operation.add_argument("--project", type=Path)
+        operation.set_defaults(handler=_cmd_efficiency)
+
     config = commands.add_parser("config", help="inspect and validate factory configuration")
     config_commands = config.add_subparsers(dest="config_command", metavar="<subcommand>")
     check = config_commands.add_parser(
