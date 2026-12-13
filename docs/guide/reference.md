@@ -84,6 +84,82 @@ A target is a product repo a work item changes, named by its path from the produ
 |---|---|
 | `sw-factory gate <ID> --spot-check "AC2: 25 km now reads 25.0 km"` | Runs the six merge-gate checks (base merged in, commit is the reviewed one with no uncommitted changes, size reported and within any configured limit, id unused on the base, full verify passes, spot check recorded) and writes `merge-gate.md`. Exit 0 PASS, 1 FAIL, 2 could not run. Options: `--reviewed-commit`, `--no-verify`, `--builds-approved` (needed when the project says `builds: ask`), and `--verified-by REPORT --verified-at SHA` to cite an earlier full run that passed on SHA instead of running it again, which the gate accepts only when the report is committed, shows that pass, and only documents changed since (F27). The reviewed commit defaults to the newest panel summary that passed, or that ended the last allowed round with its disposition written (F24); later commits that changed only the base's files (a merge of the base, F21), other work items' files or the project's rule files (`CLAUDE.md` and `AGENTS.md` in any folder, `REVIEW.md`, `TAILORING.md`, `sw-factory.yaml`, `sw-factory/`) do not fail it (F29). The `size-cap` check reports additions and deletions. Set `merge.size_cap` to a positive integer to enforce a limit on their sum. Omit it or set it to `null` for counts only. With `branching: single` the gate measures the item's own commits when identifiable. `--project` points at the project. It never merges; you do. In the beside layout the checks are per target: `base-merged <path>`, `reviewed-commit <path>` (the target is on the item's branch, its HEAD is its commit in the panel's `<path>@<sha>, …` value or later commits only took its base's files, F21, and its tracked files are clean; a target off the branch fails with the `sw-factory target check <ID> <PATH> --fix` that puts it back, and one on another item's branch, which `--fix` never moves, says to ask the owner which item goes first) and `size-cap <path>` for each target, then `records-clean` (no uncommitted tracked changes in the records home), `id-unused-on-base` (no other work folder in the records home has the id), `verify-full` (one check per distinct full verify command, `verify-full <paths>` when targets differ, each run once from the product root) and `spot-check`. `--reviewed-commit` then takes a `<path>@<sha>, …` value, and so does `--verified-at`, naming the commit the cited run tested in every target: the report cited with `--verified-by` must be in the records home and show a passing full run on those commits, and in each target that commit must be an ancestor of HEAD with only documents changed since (F27, per target). |
 
+### Review groups
+
+One group is one task with numbered steps, one panel and one independent tester. The lead prepares a selection, runs the checks and records the outcome. Both `efficiency` commands support either layout, take `--project PATH`, print JSON on success and exit 2 on invalid input. They never run the commands in the input.
+
+For example, a change to `price.py` and `tax.py` has steps T1.1 and T1.2. Save this as `sw-factory/work/FEA-1-orders/efficiency/T1-r1-input.json` in the records home. Replace the example paths and commands with approved ones. The example assumes a single root target, tests at the root and an approver named Alex.
+
+```json
+{
+  "task": "T1",
+  "risk": {"complexity": "low", "impact": "medium", "shared": false},
+  "parts": [
+    {"name": "T1.1", "paths": ["price.py"], "checks": [{"target": ".", "command": "pytest test_price.py"}]},
+    {"name": "T1.2", "paths": ["tax.py"], "checks": [{"target": ".", "command": "pytest test_tax.py"}]}
+  ],
+  "focus": [
+    {"paths": ["price.py"], "checks": [{"target": ".", "command": "pytest test_price.py"}]},
+    {"paths": ["tax.py"], "checks": [{"target": ".", "command": "pytest test_tax.py"}]}
+  ],
+  "quick_decision": "D03",
+  "parallel": false
+}
+```
+
+Use `quick_decision` only after explicit owner approval. Record the decision in this item's `decisions.md`, with the configured approver, exact decision text and actual reason. For example, an approved row could read
+
+```text
+| D03 | 2026-12-01 | Alex: use focused checks for FEA-1 | Approved both step checks when coverage is complete. | |
+```
+
+From the records home run
+
+```sh
+sw-factory efficiency plan FEA-1 --input sw-factory/work/FEA-1-orders/efficiency/T1-r1-input.json
+```
+
+- **Level.** One low-complexity, low-impact part without a shared contract is lightweight. High risk on either axis or uncertain risk data calls for comprehensive checks across components and an explicit decision about splitting independent risks. Other groups, including this example, are standard. Existing tracks, approvals and extra project requirements still apply.
+- **Scope.** The first group starts at the recorded target starts or, in-project without a map, the merge base with the configured base branch. For each subsequent group supply `base` mapping every target to its previous accepted 40-hex commit. Check continuity. Coverage includes commits, staged and working changes, deletes, both rename paths and nonignored untracked files. Work records are excluded and nested targets checked separately. Use case-sensitive product-relative slash paths. A `*` can span directories.
+- **Selection.** Check both the part and focus matches for each path. Clear `focus` if unsure. Gaps, including a missing part or unavailable history, retain quick checks for all targets. Complete coverage without a valid current decision retains quick for changed targets. Run matched focus checks, required quick checks and every step's acceptance checks in that order. Run each exact command once per listed target, in that target's directory. In the example with both changes and active permission, expect just the two pytest commands. Inspect the reasons and add any extra required checks in the plan.
+- **Schedule.** Expect serial review then testing. Set `parallel` to true only for isolated jobs with separate outputs and private temporary directories. The host starts the jobs. The CLI only reports the schedule.
+
+For a practice run, change only `parallel` in a copy of the example. The schedule should change and the two commands should stay the same. An extra unmapped product file should restore quick and flag a gap. Keep the group open until both jobs pass and the captured inputs, output and covered checks match. A stale selection, uncovered change, failing tester or missing review all prevent closure.
+
+Save the JSON output as `efficiency/T1-r1-plan.json` beside the input. Freeze the approved plan, selection and clean target commits for each review round. Give both jobs the full diff, step IDs and criteria. Before closing, follow [the group comparison](../../skills/task-loop/SKILL.md#review-groups). A successful selection alone cannot close a task.
+
+### Review findings
+
+Use the raw reports from one group and round. For example, from the records home run
+
+```sh
+sw-factory efficiency findings correctness=sw-factory/work/FEA-1-orders/reviews/T1-r1-correctness.md maintainability=sw-factory/work/FEA-1-orders/reviews/T1-r1-maintainability.md
+```
+
+Read `reviews` for every verdict, including CHANGES without findings. Identical locations and summaries after whitespace normalization share an entry with all source evidence and any disagreement. Blank locations stay separate. Read `blocking` first for blockers and binding majors. Advisory blockers remain marked advisory. `recommended` contains advisory majors and minors, and `informational` contains nits. Check near matches by hand. The original panel decides the verdict and the owner chooses follow-ups.
+
+### Reusing a passing full suite
+
+By default the final gate runs a fresh suite. To request reuse, declare every relevant external input under `efficiency.environment` in `sw-factory.yaml`. Use nonsecret labels with nonblank version strings and update them whenever those inputs change. For example
+
+```yaml
+efficiency:
+  environment:
+    runtime: "3.12.8"
+    dependencies: "orders-lock-v4"
+    database: "16.4"
+```
+
+Use the flag on the first run and on subsequent requests. Supply your own observed spot check.
+
+```sh
+sw-factory gate FEA-1 --reuse-full --spot-check "Checked that the receipt shows the expected tax"
+```
+
+A fresh full pass with stable clean inputs can save `full-verification.md` and `full-verification.json` in the item folder even when another gate check fails. A repeat can cite that original report only for the identical item, project and targets, commits, commands, rules, factory code, host, interpreter and declared environment. Even a records-only commit changes the target HEAD when records share the product repository. Review, permissions including build approval, target checks and spot checks still apply.
+
+Missing or unusable declarations and missing, damaged or mismatched evidence require fresh verification. Dirty inputs including nonignored untracked files prevent saving and reuse. A change during the check requires a stable rerun. Every fresh run retires prior credit before starting. If unsure of any external version, omit the flag. The flag is incompatible with `--no-verify`, manual citation and `--milestone`.
+
 ## Warnings
 
 Where a rule of the factory used to make a command refuse, the command now prints `warning: <text>` and carries on, because every rule is a default the project can bend:

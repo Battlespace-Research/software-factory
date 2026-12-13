@@ -51,6 +51,8 @@ Names such as `<ID>`, `<work>`, `<vendor>`, `<factory>` and `<staging>` mean wha
 
 Run every command from the repository root.
 
+For a [review group](../task-loop/SKILL.md#review-groups), give each reviewer the full group diff from the recorded group base to the frozen commits, all step IDs and criteria. Keep the final whole-item diff for every lens that requires it. When the candidate changes, pass `--fresh` to `role freeze` where enabled and to `panel lenses` and `panel combine` so no earlier pass carries. The tester may run concurrently. Defer follow-up and status edits and record commits until the lead compares the group evidence.
+
 ## 1. Check the starting point
 
 1. `git status --porcelain --untracked-files=no` prints nothing and `git rev-parse HEAD` prints `<head>`. Otherwise go back to the caller: the panel reviews committed work only, so every lens reads the same `<head>`.
@@ -111,6 +113,8 @@ Then for each lens:
 2. **INCOMPLETE:** the summary's `## Missing` and `## Invalid` sections name the lenses without a readable review. Run only those lenses again, once, the same way as their last attempt (a command lens that needed `--fallback` uses it again; for a subagent lens, replace the invalid file with the new reply), then combine again. Still INCOMPLETE: record the round (section 6) with the state `blocked` and the next step `owner decides: lens <lens> gave no readable review in round <N>`, then stop and show the owner the summary.
 3. **Warnings** (`## Warnings`: a CHANGES verdict with no blocking finding, more nits than the cap) do not change the verdict. Pass them on with it.
 4. Maintainability findings never block: the panel lists them under `## Follow-ups`. Blocker and major findings of every other lens are under `## Blocking`.
+
+For a grouped round, run `sw-factory efficiency findings correctness=<report> maintainability=<report>` with the actual lens and file pairs from that round, including peers. Compare all sources, disagreements and CHANGES without findings to the original verdict. Explain near matches. Report blockers first, distinguishing advisory sources. Recommend actions to the owner. This summary never overrides the panel, replaces dispositions or queues tickets.
 
 ## 5. Record follow-ups
 
