@@ -119,7 +119,9 @@ def plan(paths, cfg, item, data):
     targets = {state.path: state.start for state in states}
     if len(targets) != len(states) or any(resolve_target_path(paths.root, t) != t for t in targets):
         raise ValueError("invalid or duplicate target path")
-    if not targets and paths.layout == "in-repo":
+    if not targets and paths.layout == "beside":
+        raise ValueError("no recorded targets for this item")
+    if not targets:
         targets["."] = None
     _validate(data, targets)
     level, reasons = _effort(data)

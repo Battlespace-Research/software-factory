@@ -5,6 +5,7 @@ receipt is eligible for reuse. Publish it last so an interruption fails closed.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import platform
@@ -119,11 +120,17 @@ def _receipt(identity: dict, report: bytes) -> bytes:
 class Evidence:
     """Check one attempt under the caller's record lock and publication guard."""
 
-    def __init__(self, paths: ProjectPaths, item: WorkItem, cfg: ProjectConfig, *, target_gate=None):
+    def __init__(self, paths: ProjectPaths, item: WorkItem, cfg: ProjectConfig, *, target_gate=None,
+                 enabled=True, guard=contextlib.nullcontext):
+        self.guard = guard
+        self.started = False
         self.work = item.path
         self.inputs = (paths, item, cfg, cfg.layout == "beside" if target_gate is None else target_gate)
         self.reason = ""
         self.original = None
+        if not enabled:
+            self.identity = None
+            return
         try:
             self.identity = _identity(*self.inputs)
         except _INPUT_ERRORS as exc:
@@ -145,6 +152,17 @@ class Evidence:
         except (OSError, UnicodeError):
             self.reason = "missing or unreadable verification evidence"
         return None
+
+    def before_command(self) -> bool:
+        """Called only after repository checks and build permission, immediately before execution."""
+        if self.original is not None:
+            return True
+        if not self.started:
+            if (self.work / RECEIPT).exists():
+                with self.guard():
+                    self.retire()
+            self.started = True
+        return False
 
     def retire(self) -> None:
         retire(self.work)

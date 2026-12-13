@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from swfactory.panel import MAINTAINABILITY
+from swfactory.roster import is_advisory
 from swfactory.reviewmd import ReviewConfig
 from swfactory.verdict import ReviewFormatError, read_review_file
 
@@ -40,7 +40,7 @@ def summarize(review_config: ReviewConfig, sources: list[str]) -> dict:
             raise ValueError(f"{source}: {error}") from error
         origin = {
             "lens": lens, "file": filename, "verdict": review.verdict,
-            "authority": "advisory" if lens == MAINTAINABILITY else "binding",
+            "authority": "advisory" if is_advisory("lens-" + lens) else "binding",
         }
         result["reviews"].append(origin)
         for finding in review.findings:

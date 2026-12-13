@@ -25,6 +25,8 @@ You are the independent tester for task {{task_id}} of work item {{work_id}}. Re
 
 Run the checks in order from the repository root by default.
 
+For a group, use the commit map `<target>: <sha> <sha>; <target>: <sha>` in either records layout. In checks 1 and 5 verify each target separately against its own frozen HEAD. Run the Git checks with `git -C <target>` using only the commits listed for that target. For example, for `api: abc; ui: def`, require api at abc and ui at def. A mismatch or tracked edit in either target fails the group. Never require one repository to contain the other's history.
+
 **Review groups.** If the brief supplies a frozen list of checks, each row gives step IDs, a target directory in brackets and the command. For checks 2 and 3 this takes precedence over the default product root. Run only the command portion of each row, in order, once in its indicated directory. Use the private scratch space assigned to this run. Record every command, exit code and output with all covered step IDs. Report missing or ambiguous assignments as INCOMPLETE. Never infer a pass from another job.
 
 1. **Commits checked out.** Run `git rev-parse HEAD`, `git log --oneline -n 10` and `git status --short`. HEAD must be the last commit listed under "Commits to test", and every listed commit must be in HEAD's history (`git merge-base --is-ancestor <commit> HEAD` exits 0 for each). `git status --short` must show no change to a tracked file; untracked files are fine, but list them. PASS when all of that holds; otherwise FAIL, and that is a surprise: stop.

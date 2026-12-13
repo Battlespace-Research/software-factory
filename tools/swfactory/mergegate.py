@@ -482,7 +482,7 @@ def _run_verify(
         return False, "ask the owner before the full build"
     if command is None:
         return False, "no full verify command is set" + (f" for {label}" if label else "")
-    if evidence is not None and evidence.original is not None:
+    if evidence is not None and evidence.before_command():
         return True, "reused full-verification.md (matching receipt, not run again)"
     try:
         done = subprocess.run(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True)
@@ -813,9 +813,11 @@ def finish_verification(report: GateReport, evidence) -> None:
     if evidence.original is not None:
         evidence.confirm_reuse()
         return
+    detail = f"no reuse: {evidence.reason}"
     if checks and all(check.ok for check in checks):
-        evidence.publish(render_gate_report(GateReport(checks, True, report.commit)))
-    report.checks.append(GateCheck("reuse-full", True, f"no reuse: {evidence.reason}"))
+        if evidence.publish(render_gate_report(GateReport(checks, True, report.commit))):
+            detail = f"saved full-verification.md for reuse (fresh because {evidence.reason})"
+    report.checks.append(GateCheck("reuse-full", True, detail))
 
 
 def write_gate_report(work_dir: Path, report: GateReport) -> Path:

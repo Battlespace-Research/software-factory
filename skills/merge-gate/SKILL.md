@@ -59,7 +59,7 @@ This comes before the final review round, because merging the base after the rev
 
 ## 4. Ask before the full build
 
-**Optional reuse for a final gate.** If the project has pinned every relevant external version with nonsecret labels in `efficiency.environment`, the lead can add `--reuse-full` in section 6 on the first run and any retry. See the [configuration example](../../docs/guide/reference.md#reusing-a-passing-full-suite). Keep build approval, review, target and spot checks. Use this option separately from manual citation, `--no-verify` or `--milestone`. If versions are uncertain, require fresh verification.
+**Optional reuse for a final gate.** If the project has pinned every relevant external version with nonsecret labels in `efficiency.environment`, the lead can add `--reuse-full` in section 6 on the first run and any retry. In the in-repo layout, committing work records advances the product HEAD and requires a fresh run. Only a retry on the same HEAD can reuse the result. See the [configuration example](../../docs/guide/reference.md#reusing-a-passing-full-suite). Keep build approval, review, target and spot checks. Use this option separately from manual citation, `--no-verify` or `--milestone`. If versions are uncertain, require fresh verification.
 
 An eligible fresh full pass saves `full-verification.md` and then `full-verification.json` under `<work>`, even if another gate check fails. Preserve both as evidence. Only an exact match on clean, unchanged inputs can cite that original run. Explain any fallback to fresh verification. On drift, start again on stable inputs. Never claim a reused result as a new run. A normal fresh run retires earlier credit.
 

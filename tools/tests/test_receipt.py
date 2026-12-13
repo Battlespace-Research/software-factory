@@ -192,6 +192,15 @@ def test_nested_targets_and_record_changes(git_repo, tmp_path):
     saved = json.loads((work / "full-verification.json").read_bytes())
     assert saved["commands"] == {".": "test", "child": "custom"}
     assert saved["heads"] == {".": head, "child": head}
+    original_config = config.read_text(encoding="utf-8")
+    for old, new, key in (("custom", "next", "commands"), ("tool:", "sdk:", "environment"),
+                          ("'2'", "'3'", "environment")):
+        config.write_text(original_config.replace(old, new), encoding="utf-8")
+        changed = Evidence(paths, item, load_project_config(config))
+        assert changed.identity[key] != saved[key]
+        assert changed.identity["configuration"] != saved["configuration"]
+        assert changed.lookup() is None
+    config.write_text(original_config, encoding="utf-8")
     assert attempt().lookup() == "passed"
     for path in (config, rules):
         original = path.read_bytes()

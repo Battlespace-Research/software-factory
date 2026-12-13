@@ -695,7 +695,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
 
 
 def _locked_gate(args, paths, item):
-    from swfactory.full_verification import Evidence, retire
+    from swfactory.full_verification import Evidence
 
     try:
         root = paths.records
@@ -730,12 +730,17 @@ def _locked_gate(args, paths, item):
             failures = FailedChecks(paths, item, milestone=args.milestone)
             options["capture"] = failures.collect
         target_gate = cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed)
-        evidence = Evidence(paths, item, cfg, target_gate=target_gate) if args.reuse_full else None
-        if evidence is not None:
+        def guard_retirement():
+            if hasattr(args, "gate_job"):
+                return args.gate_job.publish()
+            if cfg.orchestration is not None:
+                session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
+            return contextlib.nullcontext()
+
+        evidence = Evidence(paths, item, cfg, target_gate=target_gate, enabled=args.reuse_full, guard=guard_retirement)
+        if args.reuse_full:
             evidence.lookup()
-            options["evidence"] = evidence
-        if not args.no_verify and not verified and (evidence is None or evidence.original is None):
-            retire(item.path)
+        options["evidence"] = evidence
         if target_gate:
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
@@ -753,7 +758,7 @@ def _locked_gate(args, paths, item):
                     report.exception = check.exception
                 owner = args.gate_job.session if hasattr(args, "gate_job") else None
                 session_cli.record_lead(paths, item, args, owner, "gate_publish")
-            if evidence is not None:
+            if args.reuse_full:
                 finish_verification(report, evidence)
             path = write_gate_report(item.path, report)
             if failures:

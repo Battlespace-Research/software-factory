@@ -136,3 +136,15 @@ def test_binding_major_and_advisory_blocker_share_one_group(tmp_path, capsys):
     assert group["authority"] == "binding" and group["disagreement"]
     assert [s["authority"] for s in group["sources"]] == ["advisory", "binding"]
     assert not result["recommended"] and not result["informational"]
+
+
+def test_advisory_matches_roster(tmp_path, capsys):
+    from swfactory.roster import is_advisory
+    records = project(tmp_path)
+    review = records / "pass.md"
+    review.write_text("VERDICT: PASS\n")
+    lenses = ["maintainability", "spec", "correctness"]
+    assert cli.main(["efficiency", "findings", "--project", str(records),
+                     *(f"{lens}={review}" for lens in lenses)]) == 0
+    for source in json.loads(capsys.readouterr().out)["reviews"]:
+        assert (source["authority"] == "advisory") == is_advisory("lens-" + source["lens"])

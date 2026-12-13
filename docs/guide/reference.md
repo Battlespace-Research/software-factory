@@ -128,6 +128,12 @@ For a practice run, change only `parallel` in a copy of the example. The schedul
 
 Save the JSON output as `efficiency/T1-r1-plan.json` beside the input. Freeze the approved plan, selection and clean target commits for each review round. Give both jobs the full diff, step IDs and criteria. Before closing, follow [the group comparison](../../skills/task-loop/SKILL.md#review-groups). A successful selection alone cannot close a task.
 
+The JSON result identifies the task, level, reasons, parts and schedule. The `base` and `heads` maps name target revisions, with `null` for unknown revisions. The `coverage` entry for each file lists matched part names and zero-based focus indexes. Inspect `gaps` before dispatch. Each entry in `checks` preserves all the reasons for running that command in its target. The first check above is
+
+```json
+{"target": ".", "command": "pytest test_price.py", "reasons": ["focus 0", "T1.1"]}
+```
+
 ### Review findings
 
 Use the raw reports from one group and round. For example, from the records home run

@@ -52,6 +52,8 @@ def test_tester_can_start_before_panel_returns():
     })
     assert "panel has passed" not in brief
     assert selected in brief
+    assert "api: abc; ui: def" in brief
+    assert "each target separately" in brief and "its own frozen HEAD" in brief
     for text in (brief, read("agents/tester.md")):
         assert "step IDs" in text
         assert "target directory" in text

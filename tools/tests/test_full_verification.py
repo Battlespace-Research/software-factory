@@ -76,6 +76,8 @@ def test_unavailable_inputs_and_build_approval(case):
     receipt = work / "full-verification.json"
     head = change(repo, config + "builds: ask\n")
     assert gate(repo, head, "--builds-approved") == 0
+    original = receipt.read_bytes()
+    assert gate(repo, head, reuse=False) == 1 and receipt.read_bytes() == original
     assert gate(repo, head) == 1 and calls.read_text() == "x"
     assert "ask the owner" in (work / "merge-gate.md").read_text(encoding="utf-8")
     head = change(repo, config.split("efficiency:")[0])
@@ -110,10 +112,15 @@ def test_multiple_targets_invalidate_together(beside_project, tmp_path):
     receipt = b.item.path / "full-verification.json"
     assert gate(records, reviewed()) == 0 and receipt.exists()
     assert gate(records, reviewed()) == 0 and calls.read_text() == "xy"
+    run_git(records, "add", "sw-factory")
+    run_git(records, "commit", "-m", "save work records")
     run_git(b.radio, "commit", "--allow-empty", "-m", "new head")
     assert gate(records, reviewed()) == 0 and calls.read_text() == "xyxy"
+    run_git(records, "add", "sw-factory")
+    run_git(records, "commit", "-m", "refresh evidence")
+    assert gate(records, reviewed(), reuse=False) == 0 and not receipt.exists()
     change(records, settings + json.dumps(counter("z", "exit(1)")))
-    assert gate(records, reviewed()) == 1 and calls.read_text() == "xyxyxz"
+    assert gate(records, reviewed()) == 1 and calls.read_text() == "xyxyxyxz"
     assert not receipt.exists()
 
 
@@ -144,7 +151,15 @@ def test_competing_attempt_and_interruption(case, monkeypatch, capsys):
     def interrupt(*args, **kwargs):
         raise KeyboardInterrupt()
 
-    monkeypatch.setattr(cli, "run_gate", interrupt)
+    import subprocess
+    run = subprocess.run
+
+    def interrupt_full(command, *args, **kwargs):
+        if command == counter():
+            interrupt()
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", interrupt_full)
     with pytest.raises(KeyboardInterrupt):
         gate(repo, head, reuse=False)
     assert not receipt.exists()
@@ -211,3 +226,36 @@ def test_lost_authority_prevents_receipt(git_repo, monkeypatch, capsys, loss):
     assert project.marker.read_text().splitlines() == ["1"]
     assert not project.report.exists()
     assert not (project.work / "full-verification.json").exists()
+
+
+def test_pre_lookup_identity_changes_each_run_once(case, monkeypatch):
+    from swfactory import full_verification as fv
+
+    repo, work, head, calls = case
+    assert gate(repo, head) == 0
+    for index, (module, name, value) in enumerate([
+        (fv, "_sources", lambda: "updated sources"),
+        (fv.platform, "node", lambda: "other host"),
+        (fv.sys, "version", "other runtime"),
+    ], start=2):
+        monkeypatch.setattr(module, name, value)
+        assert gate(repo, head) == 0
+        assert calls.read_text() == "x" * index
+        assert "differ" in (work / "merge-gate.md").read_text(encoding="utf-8")
+    assert gate(repo, head) == 0 and calls.read_text() == "xxxx"
+
+
+def test_owned_gate_publishes_and_reuses(git_repo, monkeypatch, capsys):
+    from test_factory_workflows import Project
+    from test_owner_exception import commit_records
+
+    project = Project(git_repo, monkeypatch, capsys, owned=True, layout="beside")
+    with project.settings.open("a") as config:
+        config.write("\nefficiency:\n  environment: {runtime: '2'}\n")
+    commit_records(git_repo)
+    assert project.gate("--reuse-full") == 0
+    assert "saved full-verification.md" in project.report.read_text(encoding="utf-8")
+    assert (project.work / "full-verification.json").exists()
+    commit_records(git_repo)
+    assert project.gate("--reuse-full") == 0
+    assert project.marker.read_text().splitlines() == ["1"]

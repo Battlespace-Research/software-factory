@@ -152,3 +152,28 @@ def test_bad_inputs_cannot_run_commands(git_repo, capsys):
     for bad in ("", None, [], "other"):
         data["parts"][0]["checks"][0]["target"] = bad
         select(work, data, capsys, error=True)
+
+
+def test_exact_reasons_with_and_without_permission(git_repo, capsys):
+    work = project(git_repo)
+    data = group(".")
+    data["parts"][0]["checks"][0]["command"] = "fast"
+    data["focus"] *= 2
+    result = select(work, data, capsys)
+    assert result["checks"] == [dict(target=".", command="fast", reasons=["focus 0", "focus 1", "quick", "T1.1"])]
+    (work / "decisions.md").write_text("| D01 | date | owner: use focused checks for FEA-1 | yes | |")
+    result = select(work, dict(data, quick_decision="D01"), capsys)
+    assert result["checks"] == [dict(target=".", command="fast", reasons=["focus 0", "focus 1", "T1.1"])]
+
+
+def test_missing_inputs(git_repo, capsys):
+    project(git_repo, True)
+    assert cli.main(["efficiency", "plan", "FEA-1", "--project", str(git_repo),
+                     "--input", str(git_repo / "absent.json")]) == 2
+    out, err = capsys.readouterr()
+    assert "absent.json" in err and not out
+    missing = git_repo / "input.json"
+    missing.write_text(json.dumps(group(".")))
+    assert cli.main(["efficiency", "plan", "FEA-1", "--project", str(git_repo),
+                     "--input", str(missing)]) == 2
+    assert "no recorded targets" in capsys.readouterr().err
