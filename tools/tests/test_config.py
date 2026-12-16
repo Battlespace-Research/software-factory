@@ -688,7 +688,7 @@ def test_cli_commands_set_matches_parser():
     }
     assert registered == cli.COMMANDS == {
         "config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target", "session", "assessment",
-        "efficiency",
+        "efficiency", "coordination",
     }
 
 

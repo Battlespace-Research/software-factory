@@ -409,6 +409,7 @@ class ProjectConfig:
     warnings: list[str] = field(default_factory=list)  # departures from the factory's defaults; never refuse
     orchestration: dict | None = None
     efficiency_environment: dict[str, str] | None = None
+    coordination_remote: str | None = None
 
 
 APPS = {"openai": "codex", "claude": "claude"}
@@ -739,8 +740,18 @@ def load_project_config(path: Path) -> ProjectConfig:
     )
     if "orchestration" in data:
         _check_orchestration(cfg, data["orchestration"], problems)
-        if problems:
-            raise ConfigError(problems)
+    if "coordination" in data:
+        shared = data["coordination"]
+        if (not isinstance(shared, dict) or set(shared) != {"remote"}
+                or not isinstance(shared["remote"], str)
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", shared["remote"])):
+            problems.append("coordination needs exactly one named Git remote, e.g. {remote: origin}")
+        else:
+            cfg.coordination_remote = shared["remote"]
+        if cfg.orchestration is not None and not cfg.orchestration.get("ownership"):
+            problems.append("coordination with orchestration requires orchestration.ownership: true")
+    if problems:
+        raise ConfigError(problems)
     return cfg
 
 

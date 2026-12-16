@@ -15,6 +15,14 @@ Uses skills: grilling, research, to-spec, writing-plans, verification-before-com
 
 ## Ownership on either host
 
+If the project sets `coordination.remote`, inspect `sw-factory coordination status`
+first. Use a distinct authorized branch per item. Supply the machine alias
+(`--machine` or `SW_FACTORY_MACHINE`) and any agreed `--resource` labels at
+acquisition. Managed sessions include shared checks. Custom launchers must
+also acquire, check and release through `sw-factory coordination`. Stop on
+unavailable or stale ownership. Never initialize or recover to bypass a conflict.
+See the factory's `docs/guide/multi-machine.md`.
+
 If the project enables orchestration ownership, check the current lead before any item writes.
 After item creation, run `sw-factory session status ID`. An observer can read records, inspect
 diffs and preview roles. Render observer prompts only in external staging. To lead an unowned

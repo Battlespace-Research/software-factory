@@ -21,6 +21,10 @@ Uses skills: grilling, research
 
 ## 1. Understand the work
 
+With `coordination.remote` configured, use `sw-factory work new` for shared
+number allocation. Never assign a number by counting local folders or fill a
+gap left by another run. Stop if the registry cannot be reached.
+
 Ask, one question at a time, until you can say: what is wrong or wanted, for whom, what "done" looks like, and what it touches. Use the research skill to get facts from the repository rather than asking the owner for them: which files and modules are involved, whether the work touches a shared contract, a schema or a file format, and roughly how many tasks it is. A quick look is enough; save no notes in the project before the work item exists, and do not design the solution yet.
 
 ## 2. Pick the track

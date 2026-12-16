@@ -15,6 +15,11 @@ Uses skills: tdd, diagnosing-bugs, verification-before-completion
 
 ## Jobs and workers on either host
 
+When `coordination.remote` is configured, check the shared claim before
+editing, dispatching, committing or pushing. Use `sw-factory session check ID`
+with managed ownership or `sw-factory coordination check ID` alongside a
+custom launcher's local check. Stop on failure, including loss of connectivity.
+
 With orchestration enabled, use the frozen assignment for each reviewer and tester.
 Only the lead can dispatch the independent tester. A lens assignment grants no tester rights.
 With ownership enabled, follow orchestrate's lead acquisition procedure before work.

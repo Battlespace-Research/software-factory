@@ -329,6 +329,15 @@ assignment and proposed team, categories and selection rules. Obtain the owner's
 decision on that specific change. Cite the decision ID when freezing the new
 round. Preserve the original rounds.
 
+## Multi-machine coordination
+
+With `coordination: {remote: origin}` in the project configuration, `work new`
+reserves a unique number remotely. After one authorized `sw-factory coordination init`,
+use `sw-factory coordination status` to see claims across clones. Managed
+sessions use `session acquire` with `--machine` and optional repeatable
+`--resource`. Custom launchers use `coordination acquire`, `check` and
+`release`. See [setup, handoff and recovery](multi-machine.md) before enabling.
+
 ## Lead sessions
 
 Set `orchestration.ownership: true` to require one local lead per work item.

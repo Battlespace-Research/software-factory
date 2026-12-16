@@ -13,6 +13,8 @@ The short version; the [install guide](docs/guide/install.md) has the prerequisi
 3. Codex: `codex plugin marketplace add Battlespace-Research/software-factory`, then `codex plugin add bsri-sw-factory@bsri-factory`.
 4. Install the third-party skills, then check both hosts with `sw-factory skills check --host claude` and `sw-factory skills check --host codex`.
 
+Working on two machines? The [multi-machine guide](docs/guide/multi-machine.md) explains how to reserve work IDs, branches and shared resources through a Git remote. Coordination is opt-in.
+
 ## Quick start
 
 You drive the factory by talking to Claude Code or Codex in your project. Open a session at the root of the project's repository, with no uncommitted changes, then:

@@ -12,6 +12,7 @@ import re
 import shutil
 import string
 import time
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -302,6 +303,24 @@ def _open_work_item(repo: Path, cfg: ProjectConfig, track: str, slug: str, title
             warnings.append(f"branching is 'single' and {expected}, but the repo is on branch '{start}'; the work item was opened there")
 
     id_ = next_id(repo, track, cfg.base_branch)
+    intake_run = None
+    if cfg.coordination_remote:
+        from swfactory.coordination import Registry
+        # Reserve before creating a branch or writing templates. Never reuse a number
+        # after a local failure: another clone may already have observed the reservation.
+        prefix, minimum = id_.split("-")
+        remote = Registry(repo, cfg.coordination_remote)
+        if not per_item:
+            intake_run = uuid.uuid4().hex
+        id_ = remote.reserve(prefix, int(minimum), intake_run=intake_run)
+    try:
+        return _commit_work_item(repo, cfg, track, slug, title, templates, id_, per_item, start, warnings)
+    finally:
+        if intake_run:
+            remote.release(id_, intake_run)
+
+
+def _commit_work_item(repo, cfg, track, slug, title, templates, id_, per_item, start, warnings):
     name = f"{id_}-{slug}"
     folder = repo.joinpath(*_WORK_ROOT, name)
     if folder.exists():

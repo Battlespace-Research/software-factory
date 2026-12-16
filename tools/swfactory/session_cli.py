@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from swfactory.assignments import artifact_dir, code_identity, latest, current_policy, same_revision
-from swfactory import roster, evidence, review_recovery
+from swfactory import roster, evidence, review_recovery, coordination_cli
 from swfactory.mergegate import GATE_FILE
 from swfactory.roles import ResolvedRole
 from swfactory.config import PROJECT_CONFIG, factory_home, load_project_config
@@ -30,6 +30,7 @@ def add_commands(commands):
         action.add_argument("id")
         action.add_argument("--project", type=Path)
         if name == "acquire":
+            coordination_cli.add_options(action)
             action.add_argument("--accept-handoff", metavar="PRIOR_RUN")
             action.add_argument("--note")
             action.add_argument("--host", choices=HOSTS, required=True)
@@ -110,7 +111,7 @@ def command(args):
         raise ValueError("enable orchestration.ownership for session commands")
     item = find_work_item(paths.records, args.id)
     if args.action in ("status", "recover", "release", "end", "unregister"):
-        session = Session(paths.records, item.id)
+        session = Session(paths.records, item.id, registry=coordination_cli.registry(paths, cfg, item))
     else:
         session = checked_session(paths, item)
 
@@ -142,7 +143,8 @@ def command(args):
     elif args.action == "acquire":
         if cfg.orchestration["verification"] == "required":
             raise Refused("cannot verify this lead directly")
-        result = session.acquire(args.host, args.session, snapshot, accept=args.accept_handoff, note=args.note)
+        result = session.acquire(args.host, args.session, snapshot, accept=args.accept_handoff, note=args.note,
+                                 machine=args.machine, resources=args.resource)
     elif args.action == "check":
         result = session.check()
     elif args.action == "release":
@@ -351,10 +353,10 @@ def observer_output(args):
             continue
         from swfactory.config import _read_yaml
         raw = _read_yaml(paths.records / PROJECT_CONFIG)
-        if not isinstance(raw, dict) or "orchestration" not in raw:
+        if not isinstance(raw, dict) or not ({"orchestration", "coordination"} & raw.keys()):
             continue
         cfg = load_project_config(paths.records / PROJECT_CONFIG)
-        if cfg.orchestration is not None:
+        if cfg.orchestration is not None or cfg.coordination_remote:
             raise Refused("render observer prompts to an external staging folder")
 
 
@@ -379,16 +381,19 @@ def _observe_lead(cfg, host, session):
 
 
 def checked_session(paths, item):
+    initial = load_project_config(paths.records / PROJECT_CONFIG)
+
     def check(host, session):
         cfg = load_project_config(paths.records / PROJECT_CONFIG)
-        if not (cfg.orchestration or {}).get("ownership"):
+        if (not (cfg.orchestration or {}).get("ownership")
+                or cfg.coordination_remote != initial.coordination_remote):
             raise Refused("ownership changed during the operation")
         try:
             return _observe_lead(cfg, host, session)
         except ValueError as err:
             raise Refused(str(err)) from err
 
-    return Session(paths.records, item.id, check_lead=check)
+    return Session(paths.records, item.id, check_lead=check, registry=coordination_cli.registry(paths, initial, item))
 
 
 def check_unowned(cfg, args):

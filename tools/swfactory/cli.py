@@ -63,7 +63,7 @@ from swfactory.readiness import SKILL_FILE, SkillHost, check_readiness, find_ins
 from swfactory.reference import NONE, ReferenceError, none_section, reference_markers, reference_section
 from swfactory.reviewmd import ReviewConfig, load_review_md
 from swfactory.roles import Vendor, resolve_role
-from swfactory import assessment_cli, assignments, roster, session_cli
+from swfactory import assessment_cli, assignments, roster, session_cli, coordination_cli
 from swfactory.sessions import Refused, Session
 from swfactory.setup import SetupAnswers, SetupError, setup_project
 from swfactory.targets import (
@@ -82,7 +82,7 @@ from swfactory.workitems import Status, WorkItem, create_work_item, find_work_it
 
 COMMANDS: set[str] = {"config", "role", "panel", "work", "approve", "gate", "setup", "skills", "prompt", "target",
                       "efficiency",
-                      "session", "assessment"}
+                      "session", "assessment", "coordination"}
 
 # Exit codes of ``sw-factory role run`` besides 0 (done) and 1 (the run failed; retry with --fallback).
 EXIT_USAGE = 2
@@ -231,6 +231,10 @@ def _cmd_role_run(args: argparse.Namespace) -> int:
     try:
         r = getattr(args, 'saved_role', None) or _resolve_request(args)
         inv = plan_invocation(r, args.host, args.out, args.schema)
+        if getattr(args, "coordinated_role", False) and inv.sandbox != "read-only":
+            if not hasattr(args, "check_claim"):
+                raise Refused("supply --item and a current claim for writable role dispatch")
+            args.check_claim()
         if inv.kind == "main":
             print(f"run role {r.role} in the main session")
             return EXIT_NOT_A_COMMAND
@@ -731,6 +735,8 @@ def _locked_gate(args, paths, item):
             options["capture"] = failures.collect
         target_gate = cfg.layout == "beside" or (cfg.orchestration is not None and "@" in reviewed)
         def guard_retirement():
+            if hasattr(args, "check_claim"):
+                args.check_claim()
             if hasattr(args, "gate_job"):
                 return args.gate_job.publish()
             if cfg.orchestration is not None:
@@ -745,10 +751,8 @@ def _locked_gate(args, paths, item):
             report = run_gate_beside(paths, cfg, item, reviewed, args.spot_check, **options)
         else:
             report = run_gate(root, cfg, item, reviewed, args.spot_check, **options)
-        with args.gate_job.publish() if hasattr(args, "gate_job") else contextlib.nullcontext():
+        with guard_retirement():
             if cfg.orchestration is not None:
-                if not hasattr(args, "gate_job"):
-                    session_cli.check_unowned(load_project_config(root / PROJECT_CONFIG), args)
                 if _reviewed_task(args, paths, item) != check:
                     raise Refused("review changed while the gate ran")
                 if check.exception:
@@ -1013,6 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
     session_cli.add_commands(commands)
+    coordination_cli.add_commands(commands)
     assessment_cli.add_commands(commands)
     efficiency = commands.add_parser("efficiency", help="select tests or consolidate a group's review findings")
     operations = efficiency.add_subparsers(dest="operation", required=True)
@@ -1505,6 +1510,8 @@ def build_parser() -> argparse.ArgumentParser:
 def _dispatch(args, handler):
     if handler == _cmd_prompt_render:
         session_cli.observer_output(args)
+    if handler == _cmd_role_run:
+        coordination_cli.check_staging(args.out)
     if (handler in (_cmd_work_set_status, _cmd_approve, _cmd_target_start, _cmd_target_finish,
                     _cmd_role_run, _cmd_freeze, _cmd_panel_combine, _cmd_gate, session_cli.native_evidence) or (handler == _cmd_target_check and args.fix)):
         project = args.work_dir if handler == _cmd_panel_combine else args.project
@@ -1514,6 +1521,27 @@ def _dispatch(args, handler):
             return handler(args)
         from swfactory.config import _read_yaml
         raw = _read_yaml(paths.records / PROJECT_CONFIG)
+        if isinstance(raw, dict) and "coordination" in raw and "orchestration" not in raw:
+            cfg = load_project_config(paths.records / PROJECT_CONFIG)
+            # Custom launchers stage their own read-only model outputs outside
+            # the checkout. No factory profile or assignment is inferred here.
+            if handler == _cmd_role_run:
+                if (args.out.resolve().is_relative_to(paths.records)
+                        or args.out.resolve().is_relative_to(paths.root)):
+                    raise Refused("stage custom reviewer output outside the project")
+                args.coordinated_role = True
+                if not args.item:
+                    return handler(args)
+                args.id, args.item = args.item, None
+            if handler in (_cmd_freeze, session_cli.native_evidence):
+                raise Refused("assignment dispatch requires orchestration")
+            name = args.work_dir.resolve().name if handler == _cmd_panel_combine else args.id
+            item = find_work_item(paths.records, name)
+            if handler == _cmd_panel_combine and args.work_dir.resolve() != item.path.resolve():
+                raise Refused("expected the item folder")
+            shared = coordination_cli.registry(paths, cfg, item)
+            args.check_claim = lambda: shared.check(item.id, os.getenv("SW_FACTORY_RUN"))
+            args.check_claim()
         if isinstance(raw, dict) and "orchestration" in raw:
             cfg = load_project_config(paths.records / PROJECT_CONFIG)
             if handler == session_cli.native_evidence and args.replace_stopped_command is not None:

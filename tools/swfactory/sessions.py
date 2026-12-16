@@ -151,13 +151,14 @@ class Session:
     revisions, approvals and pending work. A previous snapshot cannot be skipped on acquire.
     """
 
-    def __init__(self, records: Path, item: str, *, check_lead=None):
+    def __init__(self, records: Path, item: str, *, check_lead=None, registry=None):
         track_for_id(item)
         if not re.fullmatch(r"[A-Z]+-[0-9]+[a-z]?", item):
             raise ValueError("use a canonical item ID")
         common = run_git(records, "rev-parse", "--path-format=absolute", "--git-common-dir")
         self.path = Path(common) / "sw-factory" / "sessions" / f"{item}.json"
         self.item = item
+        self.registry = registry
         self.check_lead = check_lead
         self.last_lead = None
 
@@ -192,7 +193,7 @@ class Session:
         with _lock(self.path):
             return self._reply(self._read(), "status")
 
-    def acquire(self, host, session, snapshot=None, *, accept=None, note=None):
+    def acquire(self, host, session, snapshot=None, *, accept=None, note=None, machine=None, resources=()):
         if host not in HOSTS or not _text(session):
             raise ValueError("expected --host codex or claude and a nonempty --session")
         with self._edit() as state:
@@ -225,6 +226,10 @@ class Session:
             state["owner"] = dict(host=host, session=session, run=run)
             if observed and observed["status"] != "off":
                 state["owner"]["evidence"] = observed
+            if self.registry:
+                state["owner"]["claim"] = self.registry.acquire(self.item, machine, resources, run)
+            elif resources:
+                raise Refused("resource reservations require coordination.remote")
             return self._reply(state, "acquire", run=run)
 
     def _identity(self, state):
@@ -234,6 +239,10 @@ class Session:
         actor = owner if owner and session == owner["session"] else state["workers"].get(session)
         if not actor or run != actor["run"]:
             raise Refused(f"{self.item}: missing or stale SW_FACTORY_SESSION or SW_FACTORY_RUN")
+        if self.registry:
+            self.registry.check(self.item, owner["run"])
+        elif "claim" in owner:
+            raise Refused("restore coordination settings before using this session")
         if self.check_lead:
             self.last_lead = self.check_lead(owner["host"], owner["session"])
         return ("lead" if actor is owner else "worker"), actor
@@ -256,6 +265,17 @@ class Session:
         state["history"].append(dict(action=action, at=datetime.now(timezone.utc).isoformat(),
                                      owner=state["owner"], note=note,
                                      snapshot=snapshot() if snapshot else {}))
+        owner = state["owner"]
+        if self.registry and action == "release":
+            self.registry.release(self.item, owner["run"])
+        elif self.registry and "claim" in owner:
+            # Confirmed local recovery after another machine recovered the remote
+            # may clear this local record only. Never retire a replacement claim.
+            claim = self.registry.status()["claims"].get(self.item)
+            if claim and claim["id"] == owner["claim"]["id"]:
+                self.registry.release(self.item, owner["run"])
+        elif "claim" in owner:
+            raise Refused("restore coordination settings before recovering this session")
         state.update(owner=None, workers={}, jobs={})
         return self._reply(state, action)
 
