@@ -310,9 +310,11 @@ def _open_work_item(repo: Path, cfg: ProjectConfig, track: str, slug: str, title
         # after a local failure: another clone may already have observed the reservation.
         prefix, minimum = id_.split("-")
         remote = Registry(repo, cfg.coordination_remote)
-        if not per_item:
+        owner_run = (os.getenv("SW_FACTORY_RUN") if not per_item and not beside
+                     and cfg.orchestration is None else None)
+        if not per_item and not owner_run:
             intake_run = uuid.uuid4().hex
-        id_ = remote.reserve(prefix, int(minimum), intake_run=intake_run)
+        id_ = remote.reserve(prefix, int(minimum), intake_run=intake_run, owner_run=owner_run)
     try:
         return _commit_work_item(repo, cfg, track, slug, title, templates, id_, per_item, start, warnings)
     finally:

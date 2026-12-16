@@ -22,8 +22,8 @@ $factory = Join-Path $env:FACTORY_HOME '.venv\Scripts\sw-factory.exe'
 
 In this terminal use `& $factory` in place of `sw-factory` in the examples,
 even after changing to the project directory. Check the command's help on
-both machines since the development build shares its base version number.
-This preview does not update installed agent plugins or custom launchers.
+both machines and verify version 0.7.0 or later.
+The isolated installation does not update installed agent plugins or custom launchers.
 For normal installation follow the [install guide](install.md).
 
 ## Enable once per project
@@ -134,6 +134,16 @@ $env:SW_FACTORY_RUN = $claim.run
 sw-factory coordination check FEA-12
 if ($LASTEXITCODE -ne 0) { throw "Stop work" }
 ```
+
+For a group on one branch add `--also FIX-9` for each additional work ID.
+All items are claimed together or none are. Check individual members as
+needed. Release or recover the entire group using the first ID. In a
+single-branch project use `acquire intake` before the ID exists. This temporary
+name is exclusive across the project. Release it after opening the work
+and start a named session for implementation. With
+`SW_FACTORY_RUN` set, `work new` attaches newly allocated IDs to that run.
+Clear the environment variable when the lead finishes. A stale value
+blocks intake.
 
 Repeat before edits, dispatch, publication and local Git operations. Use
 external staging for custom reviewer outputs. Pass `--item FEA-12` for

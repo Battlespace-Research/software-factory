@@ -12,7 +12,7 @@ from swfactory.coordination import Registry
 from swfactory.locate import find_project
 from swfactory.sessions import Refused
 from swfactory.tracks import TRACK_PREFIX
-from swfactory.workitems import find_work_item, next_id
+from swfactory.workitems import BRANCH_PREFIX, find_work_item, next_id
 
 
 def add_options(action):
@@ -31,6 +31,7 @@ def add_commands(commands):
             action.add_argument("id")
         if name == "acquire":
             add_options(action)
+            action.add_argument("--also", action="append", default=[], help="another ID on the same branch")
         if name == "recover":
             action.add_argument("--expected-claim", required=True)
             action.add_argument("--owner-confirmed", action="store_true")
@@ -74,7 +75,8 @@ def command(args):
     if args.action == "init":
         numbers = {prefix: int(next_id(paths.records, track, cfg.base_branch).split("-")[1]) - 1
                    for track, prefix in TRACK_PREFIX.items()}
-        for name in remote.existing_items({cfg.base_branch, cfg.work_branch}, cfg.branch_prefix):
+        prefixes = {BRANCH_PREFIX, cfg.branch_prefix}
+        for name in remote.existing_items({cfg.base_branch, cfg.work_branch}, prefixes):
             match = re.fullmatch(r"(FIX|FEA|EPIC)-([0-9]+)[a-z]?(?:-.+)?", name)
             if match:
                 numbers[match[1]] = max(numbers[match[1]], int(match[2]))
@@ -88,7 +90,9 @@ def command(args):
         raise Refused("use session acquire, check and release with orchestration ownership")
     elif args.action == "acquire":
         run = uuid.uuid4().hex
-        claim = remote.acquire(args.id, args.machine, args.resource, run)
+        if paths.layout == "beside" and args.also:
+            raise Refused("beside targets require individual branch claims")
+        claim = remote.acquire(args.id, args.machine, args.resource, run, also=args.also)
         result = dict(run=run, claim=claim)
     elif args.action == "check":
         result = remote.check(args.id, os.getenv("SW_FACTORY_RUN"))

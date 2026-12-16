@@ -181,7 +181,7 @@ def test_initialization_reads_unfetched_remote_work_and_honors_single_branch(clo
     run_git(b, "push", "-q", "origin", "HEAD:refs/heads/shared")
     for repo in clones:
         with (repo / "sw-factory.yaml").open("a") as file:
-            file.write("branching: single\nwork_branch: shared\n")
+            file.write("branching: single\nwork_branch: shared\nbranch_prefix: custom/\n")
     assert cli(a, "coordination", "init")["numbers"] == {"FEA": 22, "EPIC": 12, "FIX": 0}
     run_git(b, "tag", "main")
     first = cli(a, "coordination", "acquire", "FEA-3", "--machine", "a")
@@ -190,6 +190,8 @@ def test_initialization_reads_unfetched_remote_work_and_honors_single_branch(clo
     cli(b, *new, refused=True)
     monkeypatch.setenv("SW_FACTORY_RUN", first["run"])
     cli(a, "coordination", "release", "FEA-3")
+    cli(b, *new, refused=True)  # stale intake run
+    monkeypatch.delenv("SW_FACTORY_RUN")
     assert cli(b, *new)["id"] == "FEA-23"
     assert cli(a, "coordination", "status")["claims"] == {}
 
@@ -249,3 +251,23 @@ def test_recovered_job_cannot_publish(sessions, cli, monkeypatch):
         with pytest.raises(Refused, match="stale shared claim"):
             with job.publish():
                 pytest.fail("a stale job published output")
+
+
+def test_custom_launcher_group_and_intake_are_atomic(clones, cli, monkeypatch):
+    desk, laptop = clones
+    for repo in clones:
+        with (repo / "sw-factory.yaml").open("a") as file:
+            file.write("branching: single\nwork_branch: main\n")
+    run_git(laptop, "switch", "-qc", "independent")
+    cli(desk, "coordination", "init")
+    group = cli(desk, "coordination", "acquire", "intake", "--also", "FIX-9", "--machine", "desk")
+    monkeypatch.setenv("SW_FACTORY_RUN", group["run"])
+    cli(desk, "coordination", "check", "FIX-9")
+    cli(laptop, "coordination", "acquire", "EPIC-3", "--also", "FIX-9", "--machine", "laptop", refused=True)
+    assert cli(laptop, "coordination", "status")["numbers"]["EPIC"] == 0
+    new = cli(desk, "work", "new", "--track", "feature", "--slug", "sample", "--title", "Example")
+    cli(desk, "coordination", "check", new["id"])
+    cli(laptop, "coordination", "acquire", new["id"], "--machine", "laptop", refused=True)
+    cli(desk, "coordination", "release", "FIX-9", refused=True)
+    cli(desk, "coordination", "release", "intake")
+    assert cli(laptop, "coordination", "status")["claims"] == {}

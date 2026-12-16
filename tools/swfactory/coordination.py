@@ -49,19 +49,26 @@ def _validate(state):
             or set(state["numbers"]) != set(TRACK_PREFIX.values())
             or not all(type(n) is int and n >= 0 for n in state["numbers"].values())):
         raise ValueError("invalid registry")
-    branches, resources, ids = set(), set(), set()
+    branches, resources, ids, items = set(), set(), set(), set()
     for item, row in state["claims"].items():
-        prefix, n = _item(item)
-        if (not isinstance(row, dict) or set(row) != {"id", "machine", "branch", "resources", "at", "proof"}
-                or not all(isinstance(v, str) and v for k, v in row.items() if k != "resources")
+        if (not isinstance(row, dict) or set(row) - {"also"} != {"id", "machine", "branch", "resources", "at", "proof"}
+                or not all(isinstance(v, str) and v for k, v in row.items() if k not in ("resources", "also"))
                 or not re.fullmatch("[a-f0-9]{32}", row["id"]) or row["id"] in ids
                 or not re.fullmatch("[a-f0-9]{64}", row["proof"])
                 or not _LABEL.fullmatch(row["machine"]) or row["branch"] in branches
-                or n > state["numbers"][prefix] or not isinstance(row["resources"], list)
+                or not isinstance(row.get("also", []), list) or not isinstance(row["resources"], list)
                 or not all(isinstance(v, str) and _LABEL.fullmatch(v) for v in row["resources"])
                 or sorted(set(row["resources"])) != row["resources"]
                 or resources.intersection(row["resources"])):
             raise ValueError("invalid claim")
+        for name in [item, *row.get("also", [])]:
+            if not isinstance(name, str) or name in items:
+                raise ValueError("duplicate or invalid work ID")
+            items.add(name)
+            if name != "intake":
+                prefix, n = _item(name)
+                if n > state["numbers"][prefix]:
+                    raise ValueError("claim exceeds reserved number")
         ids.add(row["id"])
         branches.add(row["branch"])
         resources.update(row["resources"])
@@ -114,13 +121,14 @@ class Registry:
         self._git("fetch", "--quiet", "--no-prune", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head",
                   "--no-recurse-submodules", "--refmap=", self.remote, oid)
 
-    def existing_items(self, branches, prefix):
+    def existing_items(self, branches, prefixes):
         """Read live heads on first setup, even for a shallow or single-branch checkout."""
         for line in self._git("ls-remote", "--heads", self.remote).splitlines():
             oid, ref = line.split("\t")
             branch = ref.removeprefix("refs/heads/")
-            if branch.startswith(prefix):
-                yield branch.removeprefix(prefix)
+            for prefix in prefixes:
+                if branch.startswith(prefix):
+                    yield branch.removeprefix(prefix)
             if branch in branches:
                 self._fetch(oid)
                 names = self._git("ls-tree", "-z", "--name-only", oid, "--", "sw-factory/work/")
@@ -184,12 +192,19 @@ class Registry:
         _, state = self._read()
         return dict(state, claims={k: _public(v) for k, v in state["claims"].items()})
 
-    def reserve(self, prefix, minimum, *, intake_run=None):
+    def reserve(self, prefix, minimum, *, intake_run=None, owner_run=None):
         def change(state):
             n = max(minimum, state["numbers"][prefix] + 1)
             item = f"{prefix}-{n}"
             state["numbers"][prefix] = n
-            if intake_run:
+            if owner_run:
+                # A custom launcher can already hold the records branch during intake.
+                row = next((r for r in state["claims"].values()
+                            if r["proof"] == _key(owner_run) and r["branch"] == self._branch()), None)
+                if not row:
+                    raise Refused("missing or stale shared intake claim")
+                row.setdefault("also", []).append(item)
+            elif intake_run:
                 self._claim(state, item, "intake", [], intake_run)
             return item
         return self._update("reserve " + prefix, change)
@@ -202,20 +217,29 @@ class Registry:
             raise Refused("select a work branch before claiming an item")
         return ref.removeprefix("refs/heads/")
 
-    def acquire(self, item, machine, resources, run):
-        return self._update("acquire " + item, lambda s: self._claim(s, item, machine, resources, run))
+    def acquire(self, item, machine, resources, run, *, also=()):
+        return self._update("acquire " + item, lambda s: self._claim(s, item, machine, resources, run, also))
 
-    def _claim(self, state, item, machine, resources, run):
-        prefix, number = _item(item)
+    def _claim(self, state, item, machine, resources, run, also=()):
+        names = [item, *also]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate work ID")
+        for name in names:
+            if name != "intake":
+                prefix, number = _item(name)
+                state["numbers"][prefix] = max(number, state["numbers"][prefix])
         if not machine or not _LABEL.fullmatch(machine) or not all(_LABEL.fullmatch(r) for r in resources):
             raise ValueError("use --machine or SW_FACTORY_MACHINE and simple labels for shared resources")
         row = dict(id=uuid.uuid4().hex, machine=machine, resources=sorted(set(resources)),
                    branch=self._branch(), at=datetime.now(timezone.utc).isoformat(), proof=_key(run))
 
+        if also:
+            row["also"] = list(also)
         for other, held in state["claims"].items():
             common = set(resources).intersection(held["resources"])
-            if other == item:
-                reason = item
+            overlap = set(names).intersection([other, *held.get("also", [])])
+            if overlap:
+                reason = sorted(overlap)[0]
             elif held["branch"] == row["branch"]:
                 reason = "branch " + row["branch"]
             elif common:
@@ -223,13 +247,12 @@ class Registry:
             else:
                 continue
             raise Refused(f"{reason} already claimed by {held['machine']} for {other}")
-        state["numbers"][prefix] = max(number, state["numbers"][prefix])
         state["claims"][item] = row
         return _public(row)
 
     def _owned(self, state, item, run):
-        _item(item)
-        row = state["claims"].get(item)
+        row = next((r for primary, r in state["claims"].items()
+                    if item == primary or item in r.get("also", [])), None)
         if not row or row["proof"] != _key(run):
             raise Refused(f"{item}: missing or stale shared claim")
         return row
@@ -243,12 +266,15 @@ class Registry:
     def release(self, item, run):
         def change(state):
             row = self._owned(state, item, run)
+            if item not in state["claims"]:
+                raise Refused("release the claim using its primary work ID")
             del state["claims"][item]
             return _public(row)
         return self._update("release " + item, change)
 
     def recover(self, item, expected, *, confirmed, drained):
-        _item(item)
+        if item != "intake":
+            _item(item)
         if not confirmed or not drained:
             raise Refused("confirm the owner's decision and that all work has stopped")
         def change(state):
