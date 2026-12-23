@@ -2,7 +2,7 @@
 
 This guide sets up the factory on your machine, for Claude Code, for Codex, or for both. Once it is done, go on to [Using the factory](using-the-factory.md).
 
-> **Version 0.7.0.** The `claude` and `codex` commands below were checked against the help text of Claude Code 2.1.294 and Codex CLI 0.163.0 on Windows 11, and `claude plugin validate` passes on the plugin; the third-party install commands are the ones their publishers document. The first full install on a teammate's machine is part of the v1 acceptance run, so tell the factory's maintainers about anything that does not work as written here.
+> **Version 0.7.1.** The installation commands are unchanged from 0.7.0. The `claude` and `codex` commands below were checked against the help text of Claude Code 2.1.294 and Codex CLI 0.163.0 on Windows 11, and `claude plugin validate` passes on the plugin; the third-party install commands are the ones their publishers document. The first full install on a teammate's machine is part of the v1 acceptance run, so tell the factory's maintainers about anything that does not work as written here.
 
 ## What you install
 
@@ -61,7 +61,7 @@ sw-factory --version
 where python        # PowerShell: where.exe python; Linux or macOS: which -a python
 ```
 
-`sw-factory --version` prints `0.7.0`. The first `python` listed must be your own, the one your projects use, not one inside the factory's clone or pipx's folders. If it is the factory's, take that folder off the PATH and install the command as above.
+`sw-factory --version` prints `0.7.1`. The first `python` listed must be your own, the one your projects use, not one inside the factory's clone or pipx's folders. If it is the factory's, take that folder off the PATH and install the command as above.
 
 **Keep the clone where it is.** The editable install runs the command from the clone, and the command reads the factory's role table, skills list, prompts and project templates (`config/`, `prompts/`, `templates/`) from it. Moving or deleting the clone breaks the command.
 
@@ -187,10 +187,18 @@ Keep the command and the plugin on the same version: `sw-factory --version` and 
 
 The gate now reports total changed lines, additions and deletions for every track. New projects have no limit. An existing positive `merge.size_cap` in `sw-factory.yaml` still applies, including a value of 1000 written by an older template. To remove the limit after updating the CLI, delete the `size_cap` key or set it to `null`. Keep any `merge.generated` exclusions. Do not rerun setup.
 
+## Upgrading from 0.7.0
+
+Follow [Updating](#updating) for the command and each host plugin you use.
+Version 0.7.1 adds a [risk assessment for timing and environment discrepancies](../../skills/orchestrate/references/check-failures.md).
+Keep the original failure and test the user-visible behavior. Deferring or replacing
+a required check needs explicit owner approval. Existing projects need no setup
+or configuration changes.
+
 ## Upgrading from 0.6.0
 
 Update the command and the plugins on each machine using [Updating](#updating).
-Check that `sw-factory --version` prints `0.7.0`. Existing projects keep their
+Check that `sw-factory --version` prints `0.7.1`. Existing projects keep their
 local behavior until you opt in. Read the [multi-machine guide](multi-machine.md)
 before enabling a shared registry. Setup does not need to run again.
 
@@ -198,7 +206,7 @@ before enabling a shared registry. Setup does not need to run again.
 
 Version 0.6.0 makes every rule of the factory a default that a project, or you in the moment, can bend, and adds a second layout that keeps the factory's records beside the product instead of in it (decisions F38 to F47 in `docs/decisions.md`).
 
-1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints `0.7.0`.
+1. **Update** the command and the plugin as [Updating](#updating) says; `sw-factory --version` then prints `0.7.1`.
 2. **Projects already set up need no change.** They keep the in-repo layout and work as before, except:
    - **Rule departures warn instead of refusing.** `sw-factory config check` prints a `warning:` line for each setting that departs from the factory's defaults (no approvers, no verify command, a work branch that is the base branch, every lens of a track behind a `when:` rule, no lens from the other vendor) and still exits 0 when there are no errors. `work new`, `approve` and `gate` print their warnings on stderr and carry on; `work new` and `approve` also list them under `warnings` in their JSON. An approver not listed under `approvers` is recorded, with a warning. Genuine errors still fail as before: a missing or unreadable file, YAML that does not parse, a value of the wrong type, a failed git command, a record that would be overwritten.
    - **The skills start only when you ask for the factory** ("triage this for the factory", "continue FIX-3"), not whenever a bug or an idea comes up in the project.
